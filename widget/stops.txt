@@ -1,10 +1,10 @@
-# Milan transit widget — stops to show
+# Milan transit widget — stops to show (written by the web app; hand edits are fine)
 #
 # One stop per line:   stop code, line, label (label is optional)
-#   stop code = 5-digit ATM code (find it in the web app's stop picker)
-#   line      = line number served at that stop, e.g. 9 or 19
-#   label     = your own short name, e.g. Home or Office
-#
-# Lines starting with # are ignored. Save (commit), then tap "Sync" on the widget.
+# Lines before any [Group name] are Favorite Stops; lines after it belong to that group.
+# Lines starting with # are ignored.
 
-11783, 9, Monte Nero
+12412, 5, 5 to centrale
+
+[Home]
+12412, 5
