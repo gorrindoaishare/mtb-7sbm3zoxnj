@@ -1516,9 +1516,10 @@
             .join('');
 
           return `
-            <article class="bg-[#131a26] border border-emerald-500/30 rounded-xl p-4 flex flex-col justify-between shadow-lg shadow-black/25 min-w-0">
+            <article data-group-card="${escapeHtml(group.id)}" class="bg-[#131a26] border border-emerald-500/30 rounded-xl p-4 flex flex-col justify-between shadow-lg shadow-black/25 min-w-0 transition-shadow">
               <div>
                 <div class="flex items-start justify-between gap-2 pb-3 border-b border-[#243044]">
+                  <span data-drag-handle title="Drag to reorder" aria-label="Drag to reorder" class="shrink-0 -ml-1 px-1 text-xl leading-none text-slate-500 hover:text-emerald-300 cursor-grab touch-none select-none">⠿</span>
                   <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-2 min-w-0">
                       <span class="shrink-0 px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-extrabold uppercase tracking-wider">
@@ -1562,7 +1563,66 @@
         })
         .join('');
 
+      enableGroupDrag(grid);
       return filteredGroups.length;
+    }
+
+    /**
+     * Drag-to-reorder for route group cards (pointer events: touch + mouse).
+     * Cards move in the DOM while dragging; the new order is committed on release.
+     */
+    function enableGroupDrag(grid) {
+      grid.querySelectorAll('[data-drag-handle]').forEach((handle) => {
+        handle.addEventListener('pointerdown', (e) => {
+          const card = handle.closest('[data-group-card]');
+          if (!card) return;
+          e.preventDefault();
+          // Listen on window: moving the card in the DOM drops pointer capture on the handle.
+          const pid = e.pointerId;
+          const startOrder = [...grid.querySelectorAll('[data-group-card]')].map((c) => c.dataset.groupCard).join('|');
+          card.classList.add('ring-2', 'ring-emerald-400', 'shadow-2xl');
+          handle.classList.add('cursor-grabbing');
+          let scrollTimer = null;
+
+          const onMove = (ev) => {
+            if (ev.pointerId !== pid) return;
+            ev.preventDefault();
+            // auto-scroll near the top/bottom edge
+            clearInterval(scrollTimer);
+            const edge = 70;
+            if (ev.clientY < edge) scrollTimer = setInterval(() => window.scrollBy(0, -12), 16);
+            else if (ev.clientY > window.innerHeight - edge) scrollTimer = setInterval(() => window.scrollBy(0, 12), 16);
+            const over = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('[data-group-card]');
+            if (!over || over === card || over.parentElement !== grid) return;
+            const cards = [...grid.querySelectorAll('[data-group-card]')];
+            const from = cards.indexOf(card);
+            const to = cards.indexOf(over);
+            grid.insertBefore(card, from < to ? over.nextSibling : over);
+          };
+
+          const onUp = (ev) => {
+            if (ev && ev.pointerId !== pid) return;
+            clearInterval(scrollTimer);
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            window.removeEventListener('pointercancel', onUp);
+            card.classList.remove('ring-2', 'ring-emerald-400', 'shadow-2xl');
+            handle.classList.remove('cursor-grabbing');
+            const ids = [...grid.querySelectorAll('[data-group-card]')].map((c) => c.dataset.groupCard);
+            if (ids.join('|') === startOrder) return;
+            const byId = new Map(routeGroups.map((g) => [g.id, g]));
+            const moved = ids.map((id) => byId.get(id)).filter(Boolean);
+            const rest = routeGroups.filter((g) => !ids.includes(g.id)); // groups hidden by a filter keep their place at the end
+            routeGroups = [...moved, ...rest];
+            saveGroupsState();
+            renderBoard();
+          };
+
+          window.addEventListener('pointermove', onMove, { passive: false });
+          window.addEventListener('pointerup', onUp);
+          window.addEventListener('pointercancel', onUp);
+        });
+      });
     }
 
     /**

@@ -16,7 +16,7 @@ App: https://gorrindoaishare.github.io/mtb-7sbm3zoxnj/
 | `index.html` | Web app: stop search (place → line and direction), favorites, route groups, Save/Load to GitHub |
 | `app.css` | Pre-built Tailwind styles for `index.html` (no CDN script runs on the page) |
 | `build/` | Tailwind config and input used to rebuild `app.css` |
-| `scriptable/milan-board.js` | **Scriptable widget code** — the copy on the phone should match this file |
+| `scriptable/milan-board.js` | **Scriptable widget code** — widget plus a full-screen board (opened from the app or a home-screen icon) styled like the web app; tap a stop name to open it in Google Maps. The copy on the phone should match this file |
 | `widget/stops.txt` | Your stops and groups (written by the web app; hand edits are fine) |
 | `stops.txt` | Official stop list, tab-separated: id, name, lines, lat, lon |
 | `directions.json` | Per line: tram/bus (`mode` 1/3) and ordered stop codes for each direction |
