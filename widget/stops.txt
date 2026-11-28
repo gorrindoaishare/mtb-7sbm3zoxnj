@@ -19,6 +19,6 @@
 12425, 91
 
 [Home -> Porta Romana]
-12170, 62
 17388, 92, Police Academy
 12424, 90, Via Romanga across from school
+12161, 62, Near Police Academy
