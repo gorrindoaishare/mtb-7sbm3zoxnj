@@ -20,6 +20,7 @@ App: https://gorrindoaishare.github.io/mtb-7sbm3zoxnj/
 | `widget/stops.txt` | Your stops and groups (written by the web app; hand edits are fine) |
 | `stops.txt` | Official stop list, tab-separated: id, name, lines, lat, lon |
 | `directions.json` | Per line: tram/bus (`mode` 1/3) and ordered stop codes for each direction |
+| `atm-names.json` | ATM's own name for each stop code (e.g. 12425 → "P.za Ferravilla"); search matches these as well as the city's street-address names |
 
 ## `widget/stops.txt` format
 
@@ -55,7 +56,7 @@ Lines starting with `#` are ignored.
 
 - **Stops:** Comune di Milano open data, "ATM - Fermate linee di superficie urbane"
   (`tpl_fermate.csv`), CC BY 4.0.
-- **Directions:** ATM GiroMilano `/tpl/journeyPatterns/{line}|{0,1}` (unofficial).
+- **Directions and ATM stop names:** ATM GiroMilano `/tpl/journeyPatterns/{line}|{0,1}` (unofficial), fetched 2026-11-28.
 - **Live arrivals:** ATM GiroMilano `/tpl/stops/{code}/linesummary` (unofficial; can change without notice).
 
 No placeholder or simulated data anywhere: unknown values show as "—" or an error.

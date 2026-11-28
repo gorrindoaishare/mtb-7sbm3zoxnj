@@ -658,8 +658,21 @@
       });
     }
 
+    // ATM's own stop names (atm-names.json: { code: "P.za Ferravilla" }), from its route data.
+    // The city list often names a pole by street address instead, so search uses both.
+    let ATM_NAMES = {};
+    async function loadAtmNames() {
+      try {
+        const res = await fetch('atm-names.json');
+        if (res.ok) ATM_NAMES = await res.json();
+      } catch (e) {
+        ATM_NAMES = {};
+      }
+    }
+
     async function loadStopIndexInner() {
       const dirPromise = loadDirections();
+      const namesPromise = loadAtmNames();
       try {
         const res = await fetch('stops.txt');
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -679,7 +692,11 @@
               search: normalizeSearchText(`${name} ${id}`)
             };
           });
-        await dirPromise;
+        await Promise.all([dirPromise, namesPromise]);
+        STOP_INDEX.forEach((e) => {
+          e.atmName = ATM_NAMES[e.code] || '';
+          if (e.atmName) e.search = normalizeSearchText(`${e.name} ${e.atmName} ${e.code}`);
+        });
         buildPoleOptions();
         stopIndexStatus = 'ready';
       } catch (e) {
@@ -1205,6 +1222,7 @@
             seen.add(entry.code);
             results.push({
               name: entry.name,
+              atmName: entry.atmName,
               code: entry.code,
               lines: entry.lines,
               lat: entry.lat,
@@ -2451,7 +2469,14 @@
           (p) => Number.isFinite(m.lat) && haversineMeters(p.lat, p.lon, m.lat, m.lon) <= 150
         );
         if (near) near.poles.push(m);
-        else places.push({ lat: m.lat, lon: m.lon, label: placeLabelFromPole(m.name), poles: [m] });
+        else
+          places.push({
+            lat: m.lat,
+            lon: m.lon,
+            label: m.atmName || placeLabelFromPole(m.name),
+            sub: m.atmName ? placeLabelFromPole(m.name) : '',
+            poles: [m]
+          });
       });
       places.forEach((p) => {
         p.lines = [...new Set(p.poles.flatMap((x) => x.lines))].sort(
@@ -2499,6 +2524,7 @@
           (p, i) => `
           <button type="button" data-place="${i}" class="w-full text-left p-2 rounded bg-[#131a26] hover:bg-slate-800 border border-[#243044] cursor-pointer">
             <div class="truncate text-xs font-bold text-white">${escapeHtml(p.label)}</div>
+            ${p.sub ? `<div class="truncate text-[10px] text-slate-400">${escapeHtml(p.sub)}</div>` : ''}
             <div class="flex flex-wrap items-center gap-1 mt-1">
               ${p.lines
                 .map((l) => {
