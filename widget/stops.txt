@@ -8,6 +8,7 @@
 [Home -> Loreto]
 17255, 62, Via Piola and straight north
 17273, 92, Near Police station
+12425, 91
 
 [Home -> Porta Romana]
 12170, 62
