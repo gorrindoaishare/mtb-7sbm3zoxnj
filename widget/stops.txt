@@ -4,6 +4,10 @@
 # Lines before any [Group name] are Favorite Stops; lines after it belong to that group.
 # Lines starting with # are ignored.
 
+
+[Centrale -> Home]
+11889, 5
+
 [Home]
 12412, 5, Tram to centrale
 12418, 33, 33 towards Garibaldi
