@@ -9,7 +9,7 @@ const EDIT_URL = `https://github.com/${REPO}/edit/main/${STOPS_PATH}`;
 const STOPS_URL = `https://api.github.com/repos/${REPO}/contents/${STOPS_PATH}`; // always fresh
 const DIRECTIONS_URL = `https://raw.githubusercontent.com/${REPO}/main/directions.json`;
 const ATM = (code) => `https://giromilano.atm.it/proxy.tpportal/api/tpPortal/tpl/stops/${code}/linesummary`;
-const AUTO_SYNC_MINUTES = 60; // also re-check the repo on its own this often
+const AUTO_SYNC_MINUTES = 5; // re-check the repo at most this often (falls back to the saved copy if offline)
 
 const fm = FileManager.local();
 const dir = fm.joinPath(fm.documentsDirectory(), "milan-board");
