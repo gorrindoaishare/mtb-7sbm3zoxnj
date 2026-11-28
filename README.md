@@ -5,7 +5,7 @@ A personal setup for live ATM bus and tram arrivals in Milan. Everything lives i
 - **Web app** (GitHub Pages) — where you add favorite stops and route groups.
   Saves them to `widget/stops.txt`.
 - **Scriptable widget** (iPhone) — reads `widget/stops.txt` and shows live waits.
-  Live times come straight from your phone to ATM (ATM blocks cloud proxies).
+  Live times come straight from your phone to ATM. (A cloud proxy was tried and removed: ATM's network blocks it.)
 
 App: https://gorrindoaishare.github.io/mtb-7sbm3zoxnj/
 
@@ -20,7 +20,6 @@ App: https://gorrindoaishare.github.io/mtb-7sbm3zoxnj/
 | `widget/stops.txt` | Your stops and groups (written by the web app; hand edits are fine) |
 | `stops.txt` | Official stop list, tab-separated: id, name, lines, lat, lon |
 | `directions.json` | Per line: tram/bus (`mode` 1/3) and ordered stop codes for each direction |
-| `worker/worker.js` | Cloudflare Worker proxy. **Unused**: ATM's network blocks it. Kept for reference |
 
 ## `widget/stops.txt` format
 
