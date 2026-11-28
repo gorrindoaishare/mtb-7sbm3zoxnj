@@ -1,0 +1,201 @@
+// Milan transit board — Scriptable widget
+// Live ATM waits for the stops listed in widget/stops.txt in the GitHub repo.
+// Edit stops on GitHub, then tap "Sync" on the widget. No code changes needed.
+// No placeholder data: anything unknown shows as "—" or an error message.
+
+const REPO = "gorrindoaishare/mtb-7sbm3zoxnj";
+const STOPS_PATH = "widget/stops.txt";
+const EDIT_URL = `https://github.com/${REPO}/edit/main/${STOPS_PATH}`;
+const STOPS_URL = `https://api.github.com/repos/${REPO}/contents/${STOPS_PATH}`; // always fresh
+const DIRECTIONS_URL = `https://raw.githubusercontent.com/${REPO}/main/directions.json`;
+const ATM = (code) => `https://giromilano.atm.it/proxy.tpportal/api/tpPortal/tpl/stops/${code}/linesummary`;
+const AUTO_SYNC_MINUTES = 60; // also re-check the repo on its own this often
+
+const fm = FileManager.local();
+const dir = fm.joinPath(fm.documentsDirectory(), "milan-board");
+if (!fm.fileExists(dir)) fm.createDirectory(dir);
+const CACHE = {
+  stops: fm.joinPath(dir, "stops.txt"),
+  directions: fm.joinPath(dir, "directions.json"),
+  synced: fm.joinPath(dir, "synced-at.txt"),
+};
+
+// ---------- sync with repo ----------
+async function syncFromRepo() {
+  const s = new Request(STOPS_URL);
+  s.headers = { Accept: "application/vnd.github.raw" };
+  const stopsText = await s.loadString();
+  if (s.response.statusCode !== 200) throw new Error(`stops.txt: HTTP ${s.response.statusCode}`);
+  const d = new Request(DIRECTIONS_URL);
+  const dirText = await d.loadString();
+  if (d.response.statusCode !== 200) throw new Error(`directions.json: HTTP ${d.response.statusCode}`);
+  JSON.parse(dirText); // validate before saving
+  fm.writeString(CACHE.stops, stopsText);
+  fm.writeString(CACHE.directions, dirText);
+  fm.writeString(CACHE.synced, String(Date.now()));
+}
+
+function lastSync() {
+  return fm.fileExists(CACHE.synced) ? Number(fm.readString(CACHE.synced)) : 0;
+}
+
+function parseStops(text) {
+  return text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("#"))
+    .map((l) => {
+      const [code, line, ...label] = l.split(",").map((x) => x.trim());
+      return { code, line: (line || "").toUpperCase(), label: label.join(", ") };
+    })
+    .filter((s) => /^\d{5}$/.test(s.code) && s.line);
+}
+
+function parseWait(msg) {
+  if (!msg) return null;
+  if (/arrivo/i.test(msg)) return 0;
+  const m = msg.match(/(\d+)/);
+  return m ? parseInt(m[1], 10) : null;
+}
+
+// ---------- main ----------
+const wantSync = args.queryParameters?.sync === "1";
+let syncError = null;
+if (wantSync || !fm.fileExists(CACHE.stops) || Date.now() - lastSync() > AUTO_SYNC_MINUTES * 60000) {
+  try {
+    await syncFromRepo();
+  } catch (e) {
+    syncError = String(e.message || e);
+  }
+}
+
+const stops = fm.fileExists(CACHE.stops) ? parseStops(fm.readString(CACHE.stops)) : [];
+const directions = fm.fileExists(CACHE.directions) ? JSON.parse(fm.readString(CACHE.directions)) : {};
+
+// One ATM request per unique stop code
+const codes = [...new Set(stops.map((s) => s.code))];
+const live = {};
+await Promise.all(
+  codes.map(async (code) => {
+    try {
+      const r = new Request(ATM(code));
+      r.headers = { Accept: "application/json" };
+      const raw = await r.loadString();
+      const j = JSON.parse(raw);
+      live[code] = { ok: true, name: j?.StopPoint?.Description || "", lines: j?.Lines || [] };
+    } catch (e) {
+      live[code] = { ok: false, error: "ATM unavailable" };
+    }
+  })
+);
+
+const rows = stops.map((s) => {
+  const info = directions[s.line];
+  const dirHit = info ? Object.values(info.dirs).filter((d) => d.stops.includes(s.code)) : [];
+  const dest = dirHit.length === 1 ? dirHit[0].dest : null;
+  const mode = info?.mode === 1 ? "tram" : info?.mode === 3 ? "bus" : null;
+  const L = live[s.code];
+  let waitText = "—";
+  let note = "";
+  if (!L?.ok) note = L?.error || "";
+  else {
+    const hit = L.lines.find((x) => String(x.Line?.LineCode).toUpperCase() === s.line);
+    if (hit) waitText = hit.WaitMessage || "—";
+    else note = "line not reported here";
+  }
+  return {
+    ...s,
+    dest,
+    mode,
+    waitText,
+    wait: parseWait(waitText === "—" ? "" : waitText),
+    note,
+    stopName: L?.name || "",
+  };
+});
+rows.sort((a, b) => (a.wait ?? 9999) - (b.wait ?? 9999));
+
+// ---------- widget ----------
+const family = config.widgetFamily || "large";
+const maxRows = family === "small" ? 3 : family === "medium" ? 4 : 9;
+const runUrl = (q) => `scriptable:///run/${encodeURIComponent(Script.name())}${q}`;
+
+const w = new ListWidget();
+w.backgroundColor = new Color("#0b0f17");
+w.setPadding(12, 14, 10, 14);
+w.url = runUrl(""); // tap anywhere else: refresh
+
+const head = w.addStack();
+head.centerAlignContent();
+const h = head.addText("Milano");
+h.font = Font.boldSystemFont(13);
+h.textColor = new Color("#f97316");
+head.addSpacer();
+const now = head.addDate(new Date());
+now.applyTimeStyle();
+now.font = Font.systemFont(10);
+now.textColor = Color.gray();
+w.addSpacer(6);
+
+if (stops.length === 0) {
+  const t = w.addText(syncError ? `Couldn't load stops: ${syncError}` : "No stops yet. Tap Edit to add some.");
+  t.font = Font.systemFont(11);
+  t.textColor = syncError ? new Color("#f87171") : Color.gray();
+}
+
+for (const r of rows.slice(0, maxRows)) {
+  const s = w.addStack();
+  s.centerAlignContent();
+  const badge = s.addStack();
+  badge.backgroundColor = new Color(r.mode === "bus" ? "#0ea5e9" : "#f97316");
+  badge.cornerRadius = 4;
+  badge.setPadding(1, 5, 1, 5);
+  const b = badge.addText(r.line);
+  b.font = Font.boldMonospacedSystemFont(12);
+  b.textColor = new Color("#0b0f17");
+  s.addSpacer(6);
+  const wt = s.addText(r.waitText);
+  wt.font = Font.boldMonospacedSystemFont(13);
+  wt.textColor = r.wait === null ? Color.gray() : r.wait <= 1 ? new Color("#34d399") : new Color("#fbbf24");
+  s.addSpacer(8);
+  const label = r.label || r.stopName || `#${r.code}`;
+  const d = s.addText(r.note ? `${label} · ${r.note}` : r.dest ? `${label} → ${r.dest}` : label);
+  d.font = Font.systemFont(10);
+  d.textColor = r.note ? new Color("#f87171") : Color.lightGray();
+  d.lineLimit = 1;
+  w.addSpacer(3);
+}
+
+w.addSpacer();
+const foot = w.addStack();
+foot.centerAlignContent();
+const sync = foot.addText("↻ Sync");
+sync.font = Font.mediumSystemFont(11);
+sync.textColor = new Color("#34d399");
+sync.url = runUrl("?sync=1");
+foot.addSpacer(14);
+const edit = foot.addText("✎ Edit stops");
+edit.font = Font.mediumSystemFont(11);
+edit.textColor = new Color("#93c5fd");
+edit.url = EDIT_URL;
+foot.addSpacer();
+if (syncError && stops.length) {
+  const e = foot.addText("sync failed");
+  e.font = Font.systemFont(9);
+  e.textColor = new Color("#f87171");
+}
+
+w.refreshAfterDate = new Date(Date.now() + 60 * 1000); // iOS decides actual timing
+
+if (config.runsInWidget) {
+  Script.setWidget(w);
+} else if (wantSync) {
+  const a = new Alert();
+  a.title = syncError ? "Sync failed" : "Synced";
+  a.message = syncError || `${stops.length} stop${stops.length === 1 ? "" : "s"} loaded from GitHub. The widget updates on its next refresh.`;
+  a.addAction("OK");
+  await a.present();
+} else {
+  await w.presentLarge();
+}
+Script.complete();
