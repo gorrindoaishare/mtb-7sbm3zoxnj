@@ -5,6 +5,14 @@
 # Lines starting with # are ignored.
 
 
+[Home -> Centale / Garibaldi]
+12412, 5, Tram to centrale
+12418, 33, 33 towards Garibaldi
+
+[Centrale -> Home]
+11889, 5, Tram to home
+11889, 60, Bus stop near police academy
+
 [Home -> Loreto]
 17255, 62, Via Piola and straight north
 17273, 92, Near Police station
@@ -14,12 +22,3 @@
 12170, 62
 17388, 92, Police Academy
 12424, 90, Via Romanga across from school
-
-[Centrale -> Home]
-11889, 5, Tram to home
-11889, 60, Bus stop near police academy
-
-[Home]
-12412, 5, Tram to centrale
-12418, 33, 33 towards Garibaldi
-12418, 19, 19 towards sempione
