@@ -6,8 +6,8 @@
 
 
 [Centrale -> Home]
-11889, 5
-11889, 60, Stops near police academy
+11889, 5, Tram to home
+11889, 60, Bus stop near police academy
 
 [Home]
 12412, 5, Tram to centrale
