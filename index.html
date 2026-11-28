@@ -893,8 +893,7 @@
             skipped.push(`${g.name}: ${leg.stopName}`);
             return;
           }
-          const label = (leg.label || '').trim() || favNickname(code);
-          out.push([code, cleanField(leg.line).toUpperCase(), cleanField(label)].filter(Boolean).join(', '));
+          out.push([code, cleanField(leg.line).toUpperCase(), cleanField(leg.label)].filter(Boolean).join(', '));
         });
       });
       return { text: out.join('\n') + '\n', skipped };
@@ -1451,7 +1450,7 @@
               return {
                 ...dep,
                 destination: leg.destination || destFor((leg.stopCode || '').trim(), leg.line),
-                stopName: leg.label || favNickname((leg.stopCode || '').trim()) || leg.stopName,
+                stopName: leg.label || leg.stopName,
                 stopCode: (leg.stopCode || '').trim()
               };
             });
@@ -2054,12 +2053,7 @@
       document.getElementById('groupModalTitle').textContent = existing ? 'Edit route group' : 'Create route group';
       document.getElementById('editGroupId').value = existing ? existing.id : '';
       document.getElementById('groupNameInput').value = existing ? existing.name : '';
-      groupDraftLegs = existing
-        ? existing.legs.map((l) => {
-            const nick = (l.label || '').trim() ? '' : favNickname(l.stopCode);
-            return { ...l, label: (l.label || '').trim() || nick, labelFromFav: Boolean(nick) };
-          })
-        : [];
+      groupDraftLegs = existing ? existing.legs.map((l) => ({ ...l, label: l.label || '' })) : [];
       document.getElementById('groupSearchInput').value = '';
       document.getElementById('groupSearchResults').innerHTML = '';
       renderGroupDraft();

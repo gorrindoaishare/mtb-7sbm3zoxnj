@@ -98,16 +98,6 @@ await Promise.all(
   })
 );
 
-// A group stop without its own nickname borrows one from a stop at the same code
-// (same line first, then any line) that has a label.
-function nicknameFor(s) {
-  if (s.label) return s.label;
-  const same = stops.find((x) => x.code === s.code && x.line === s.line && x.label);
-  if (same) return same.label;
-  const any = stops.find((x) => x.code === s.code && x.label);
-  return any ? any.label : "";
-}
-
 const rows = stops.map((s) => {
   const info = directions[s.line];
   const dirHit = info ? Object.values(info.dirs).filter((d) => d.stops.includes(s.code)) : [];
@@ -124,7 +114,6 @@ const rows = stops.map((s) => {
   }
   return {
     ...s,
-    label: nicknameFor(s),
     dest,
     mode,
     waitText,
