@@ -300,8 +300,8 @@
     stop + another line from a nearby stop) into one unified,
     chronologically sorted card such as "Ways to Centrale".
   ========================================================================= -->
-  <div id="groupModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto">
-    <div class="bg-[#131a26] border border-[#243044] rounded-xl max-w-2xl w-full shadow-2xl overflow-hidden my-auto">
+  <div id="groupModal" class="fixed inset-0 z-50 hidden items-start justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto">
+    <div class="bg-[#131a26] border border-[#243044] rounded-xl max-w-2xl w-full shadow-2xl my-auto">
       <div class="px-4 sm:px-5 py-3.5 border-b border-[#243044] flex items-center justify-between gap-2">
         <h2 id="groupModalTitle" class="text-base font-bold text-white truncate">Create Route Group</h2>
         <button type="button" onclick="closeGroupModal()" class="shrink-0 p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer">
@@ -326,22 +326,27 @@
           />
         </div>
 
-        <!-- Dynamic List of Stop + Line Option Rows ("Legs") -->
-        <div class="space-y-2">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Combined Stop + Line Options (Legs)
-            </span>
-            <button
-              type="button"
-              onclick="addGroupLegRow()"
-              class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-xs font-bold transition cursor-pointer"
-            >
-              <span>+ Add Stop/Line Leg</span>
-            </button>
-          </div>
+        <!-- Stops already in this group (line, direction, nickname) -->
+        <div class="space-y-1.5">
+          <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Stops in this group</span>
+          <div id="groupLegsList" class="rounded-lg bg-[#0b0f17] border border-[#243044] divide-y divide-[#1e293b]"></div>
+        </div>
 
-          <div id="groupLegsContainer" class="space-y-3 max-h-[55vh] overflow-y-auto pr-1"></div>
+        <!-- Add a stop: favorites chips + the same full search as Add Stop -->
+        <div class="rounded-lg border border-dashed border-emerald-500/50 p-3 space-y-2.5">
+          <span class="block text-[11px] font-bold uppercase tracking-wider text-slate-400">Add a stop</span>
+          <div id="groupFavChips" class="flex flex-wrap gap-1.5"></div>
+          <div class="flex gap-2">
+            <input
+              type="text"
+              id="groupSearchInput"
+              placeholder="Street, place or line (e.g. erba, cordusio 19)"
+              onkeydown="if (event.key === 'Enter') { event.preventDefault(); groupSearch(); }"
+              class="min-w-0 flex-1 px-3 py-2 rounded-lg bg-[#0b0f17] border border-[#243044] text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+            />
+            <button type="button" id="groupSearchBtn" onclick="groupSearch()" class="shrink-0 px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold cursor-pointer">Find</button>
+          </div>
+          <div id="groupSearchResults" class="space-y-1"></div>
         </div>
 
         <div class="pt-3 border-t border-[#243044] flex items-center justify-end gap-2">
@@ -888,7 +893,8 @@
             skipped.push(`${g.name}: ${leg.stopName}`);
             return;
           }
-          out.push([code, cleanField(leg.line).toUpperCase(), cleanField(leg.label)].filter(Boolean).join(', '));
+          const label = (leg.label || '').trim() || favNickname(code);
+          out.push([code, cleanField(leg.line).toUpperCase(), cleanField(label)].filter(Boolean).join(', '));
         });
       });
       return { text: out.join('\n') + '\n', skipped };
@@ -1445,7 +1451,7 @@
               return {
                 ...dep,
                 destination: leg.destination || destFor((leg.stopCode || '').trim(), leg.line),
-                stopName: leg.label || leg.stopName,
+                stopName: leg.label || favNickname((leg.stopCode || '').trim()) || leg.stopName,
                 stopCode: (leg.stopCode || '').trim()
               };
             });
@@ -2005,6 +2011,7 @@
 
       const newLeg = {
         id: `leg-${Date.now()}`,
+        label: favNickname(pendingPromotePayload.stopCode),
         ...pendingPromotePayload
       };
 
@@ -2034,30 +2041,30 @@
 
     // --- Route Group Modal Controllers ---
 
+    let groupDraftLegs = []; // legs being edited in the group modal
+
+    /** Nickname of a favorite at this stop code, if any */
+    function favNickname(code) {
+      return favoriteStops.find((f) => f.code === code && (f.nickname || '').trim())?.nickname.trim() || '';
+    }
+
     function openGroupModal(groupId = null) {
+      const existing = groupId ? routeGroups.find((g) => g.id === groupId) : null;
+      if (groupId && !existing) return;
+      document.getElementById('groupModalTitle').textContent = existing ? 'Edit route group' : 'Create route group';
+      document.getElementById('editGroupId').value = existing ? existing.id : '';
+      document.getElementById('groupNameInput').value = existing ? existing.name : '';
+      groupDraftLegs = existing
+        ? existing.legs.map((l) => {
+            const nick = (l.label || '').trim() ? '' : favNickname(l.stopCode);
+            return { ...l, label: (l.label || '').trim() || nick, labelFromFav: Boolean(nick) };
+          })
+        : [];
+      document.getElementById('groupSearchInput').value = '';
+      document.getElementById('groupSearchResults').innerHTML = '';
+      renderGroupDraft();
+      renderGroupFavChips();
       const modal = document.getElementById('groupModal');
-      const title = document.getElementById('groupModalTitle');
-      const idInput = document.getElementById('editGroupId');
-      const nameInput = document.getElementById('groupNameInput');
-      const container = document.getElementById('groupLegsContainer');
-
-      container.innerHTML = '';
-
-      if (groupId) {
-        const existing = routeGroups.find((g) => g.id === groupId);
-        if (!existing) return;
-        title.textContent = 'Edit Route Group';
-        idInput.value = existing.id;
-        nameInput.value = existing.name;
-        (existing.legs || []).forEach((leg) => addGroupLegRow(leg));
-      } else {
-        title.textContent = 'Create Route Group';
-        idInput.value = '';
-        nameInput.value = '';
-        addGroupLegRow();
-        addGroupLegRow();
-      }
-
       modal.classList.remove('hidden');
       modal.classList.add('flex');
     }
@@ -2068,187 +2075,142 @@
       modal.classList.remove('flex');
     }
 
-    function addGroupLegRow(legData = null) {
-      const container = document.getElementById('groupLegsContainer');
-      const rowId = `leg-editor-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-
-      const favOptionsHtml = favoriteStops
-        .map(
-          (s, idx) =>
-            `<option value="${idx}">${escapeHtml(s.nickname ? `${s.nickname} (${s.name})` : s.name)}</option>`
-        )
-        .join('');
-
-      const row = document.createElement('div');
-      row.id = rowId;
-      row.className = 'leg-editor-row rounded-lg bg-[#0b0f17] border border-[#243044] p-3 space-y-2.5';
-      row.innerHTML = `
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-400">Stop + Line Option</span>
-          <div class="flex items-center gap-2">
-            ${
-              favoriteStops.length > 0
-                ? `<select onchange="fillLegFromFavorite('${rowId}', this.value)" class="px-2 py-0.5 rounded bg-[#131a26] border border-[#243044] text-[11px] text-slate-300 focus:outline-none">
-                    <option value="">Copy from Favorite...</option>
-                    ${favOptionsHtml}
-                  </select>`
-                : ''
-            }
-            <button type="button" onclick="document.getElementById('${rowId}').remove()" class="text-xs text-slate-400 hover:text-rose-400 px-1 cursor-pointer" title="Remove leg">
-              ✕
-            </button>
-          </div>
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
-          <div class="sm:col-span-7">
-            <div class="flex items-center justify-between mb-0.5">
-              <label class="text-[10px] font-bold uppercase text-slate-400">Stop Name *</label>
-              <button type="button" onclick="lookupLegStopCode('${rowId}')" class="text-[10px] font-semibold text-amber-300 hover:underline cursor-pointer">
-                🔍 Find Code
-              </button>
-            </div>
-            <input type="text" data-field="stopName" required value="${escapeHtml(legData?.stopName || '')}" placeholder="e.g., V.le Monte Nero / Via Spartaco" class="w-full px-2.5 py-1.5 rounded bg-[#131a26] border border-[#243044] text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400" />
-          </div>
-
-          <div class="sm:col-span-5">
-            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">ATM Code (opt)</label>
-            <input type="text" data-field="stopCode" maxlength="6" value="${escapeHtml(legData?.stopCode || '')}" placeholder="5-digit code" class="w-full px-2.5 py-1.5 rounded bg-[#131a26] border border-[#243044] font-mono text-xs text-amber-300 placeholder-slate-500 focus:outline-none focus:border-emerald-400" />
-          </div>
-        </div>
-
-        <div data-field="picker" class="hidden rounded-lg bg-[#131a26]/60 border border-[#243044] p-2 space-y-1 max-h-72 overflow-y-auto"></div>
-
-        <div class="grid grid-cols-12 gap-2">
-          <div class="col-span-4 sm:col-span-3">
-            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">Mode</label>
-            <select data-field="mode" class="w-full px-2 py-1.5 rounded bg-[#131a26] border border-[#243044] text-xs text-white focus:outline-none focus:border-emerald-400">
-              <option value="tram" ${legData?.mode === 'tram' ? 'selected' : ''}>🚊 Tram</option>
-              <option value="bus" ${legData?.mode === 'bus' ? 'selected' : ''}>🚌 Bus</option>
-              <option value="metro" ${legData?.mode === 'metro' ? 'selected' : ''}>Ⓜ️ Metro</option>
-              <option value="train" ${legData?.mode === 'train' ? 'selected' : ''}>🚆 Train</option>
-            </select>
-          </div>
-
-          <div class="col-span-3 sm:col-span-3">
-            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">Line *</label>
-            <input type="text" data-field="line" required maxlength="8" value="${escapeHtml(legData?.line || '')}" placeholder="9" class="w-full px-2.5 py-1.5 rounded bg-[#131a26] border border-[#243044] font-mono text-xs font-bold text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400" />
-          </div>
-
-          <div class="col-span-5 sm:col-span-6">
-            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">Direction / Dest</label>
-            <input type="text" data-field="destination" value="${escapeHtml(legData?.destination || '')}" placeholder="Filled in when you pick a direction" class="w-full px-2.5 py-1.5 rounded bg-[#131a26] border border-[#243044] text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400" />
-          </div>
-        </div>
-      `;
-      container.appendChild(row);
-    }
-
-    function fillLegFromFavorite(rowId, favIndexStr) {
-      if (favIndexStr === '') return;
-      const fav = favoriteStops[parseInt(favIndexStr, 10)];
-      const row = document.getElementById(rowId);
-      if (!fav || !row) return;
-
-      row.querySelector('[data-field="stopName"]').value = fav.name;
-      row.querySelector('[data-field="stopCode"]').value = fav.code || '';
-      row.querySelector('[data-field="mode"]').value = fav.mode || 'tram';
-      if (fav.lines && fav.lines.length > 0) {
-        row.querySelector('[data-field="line"]').value = fav.lines[0];
-      }
-    }
-
-    async function lookupLegStopCode(rowId) {
-      const row = document.getElementById(rowId);
-      if (!row) return;
-      const stopName = row.querySelector('[data-field="stopName"]').value.trim();
-      if (!stopName) {
-        showToast('Enter a stop name first to find its ATM code.', 'info');
+    function renderGroupDraft() {
+      const list = document.getElementById('groupLegsList');
+      if (groupDraftLegs.length === 0) {
+        list.innerHTML = '<p class="px-3 py-3 text-xs text-slate-400">No stops yet. Add one below.</p>';
         return;
       }
-      const matches = await queryStopCodeByName(stopName);
-      const picker = row.querySelector('[data-field="picker"]');
-      picker.classList.remove('hidden');
-      renderPlacePicker(picker, matches, (o) => {
-        row.querySelector('[data-field="stopName"]').value = o.poleName;
-        row.querySelector('[data-field="stopCode"]').value = o.code;
-        row.querySelector('[data-field="line"]').value = o.line;
-        if (o.mode) row.querySelector('[data-field="mode"]').value = o.mode;
-        row.querySelector('[data-field="destination"]').value = o.dest || '';
-      });
+      list.innerHTML = groupDraftLegs
+        .map((leg, i) => {
+          const dest = leg.destination || destFor(leg.stopCode, leg.line);
+          return `
+          <div class="px-3 py-2.5 space-y-1.5">
+            <div class="flex items-center gap-2">
+              <span class="shrink-0 w-10 py-0.5 text-center font-mono text-xs font-extrabold rounded ${getLineBadgeClasses(leg.line, leg.mode)}">${escapeHtml(leg.line)}</span>
+              <div class="min-w-0 flex-1">
+                <div class="truncate text-sm font-semibold text-white">${dest ? `→ ${escapeHtml(dest)}` : 'Direction not listed'}</div>
+                <div class="truncate text-[11px] text-slate-400">${escapeHtml(leg.stopName)} · #${escapeHtml(leg.stopCode)}</div>
+              </div>
+              <button type="button" data-remove="${i}" title="Remove from group" class="shrink-0 px-1.5 text-slate-400 hover:text-rose-400 cursor-pointer">✕</button>
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">Nickname</label>
+              <input type="text" data-label="${i}" value="${escapeHtml(leg.label || '')}" placeholder="Optional, e.g. Home tram" class="w-full px-2.5 py-1.5 rounded bg-[#131a26] border border-[#243044] text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400" />
+              ${leg.labelFromFav ? '<p class="text-[10px] text-emerald-400 mt-0.5">From your favorite</p>' : ''}
+            </div>
+          </div>`;
+        })
+        .join('');
+      list.querySelectorAll('[data-remove]').forEach((btn) =>
+        btn.addEventListener('click', () => {
+          groupDraftLegs.splice(+btn.dataset.remove, 1);
+          renderGroupDraft();
+        })
+      );
+      list.querySelectorAll('[data-label]').forEach((inp) =>
+        inp.addEventListener('input', () => {
+          const leg = groupDraftLegs[+inp.dataset.label];
+          leg.label = inp.value;
+          leg.labelFromFav = false;
+        })
+      );
     }
 
-    async function saveGroupForm(event) {
+    /** One chip per favorite line, for one-tap adding (keeps the nickname) */
+    function renderGroupFavChips() {
+      const wrap = document.getElementById('groupFavChips');
+      const chips = [];
+      favoriteStops.forEach((f) => {
+        if (!/^\d{5}$/.test((f.code || '').trim())) return;
+        (f.lines || []).forEach((line) => chips.push({ f, line }));
+      });
+      if (chips.length === 0) {
+        wrap.innerHTML = '';
+        return;
+      }
+      wrap.innerHTML = chips
+        .map(
+          ({ f, line }, i) =>
+            `<button type="button" data-chip="${i}" class="px-2.5 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer">★ ${escapeHtml(f.nickname || f.name)} · ${escapeHtml(line)}</button>`
+        )
+        .join('');
+      wrap.querySelectorAll('[data-chip]').forEach((btn) =>
+        btn.addEventListener('click', () => {
+          const { f, line } = chips[+btn.dataset.chip];
+          addDraftLeg({
+            stopName: f.name,
+            stopCode: f.code,
+            mode: modeFor(line, f.mode),
+            line: String(line).toUpperCase(),
+            destination: f.destinations?.[String(line).toUpperCase()] || destFor(f.code, line)
+          });
+        })
+      );
+    }
+
+    function addDraftLeg(leg) {
+      if (groupDraftLegs.some((l) => l.stopCode === leg.stopCode && l.line === leg.line)) {
+        showToast(`Line ${leg.line} at this stop is already in the group.`, 'info');
+        return;
+      }
+      const nick = favNickname(leg.stopCode);
+      groupDraftLegs.push({ id: `leg-${Date.now()}-${groupDraftLegs.length}`, label: nick, labelFromFav: Boolean(nick), ...leg });
+      renderGroupDraft();
+      showToast(`Added line ${leg.line}${leg.destination ? ` → ${leg.destination}` : ''}.`, 'success');
+    }
+
+    async function groupSearch() {
+      const input = document.getElementById('groupSearchInput');
+      const query = input.value.trim();
+      const results = document.getElementById('groupSearchResults');
+      if (!query) {
+        showToast('Type a street, place or line first.', 'info');
+        return;
+      }
+      const btn = document.getElementById('groupSearchBtn');
+      btn.disabled = true;
+      btn.textContent = '…';
+      try {
+        const matches = await queryStopCodeByName(query);
+        renderPlacePicker(results, matches, (o) => {
+          addDraftLeg({
+            stopName: o.poleName,
+            stopCode: o.code,
+            mode: o.mode || modeFor(o.line),
+            line: o.line.toUpperCase(),
+            destination: o.dest || ''
+          });
+          results.innerHTML = '';
+          input.value = '';
+        });
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Find';
+      }
+    }
+
+    function saveGroupForm(event) {
       event.preventDefault();
       const id = document.getElementById('editGroupId').value.trim();
       const name = document.getElementById('groupNameInput').value.trim();
-      const legRows = Array.from(document.querySelectorAll('.leg-editor-row'));
-
       if (!name) {
-        showToast('Please enter a Group Name.', 'error');
+        showToast('Please enter a group name.', 'error');
         return;
       }
-
-      if (legRows.length === 0) {
-        showToast('Add at least one Stop + Line option to the group.', 'error');
+      if (groupDraftLegs.length === 0) {
+        showToast('Add at least one stop to the group.', 'error');
         return;
       }
-
-      const saveBtn = document.getElementById('saveGroupBtn');
-      saveBtn.disabled = true;
-      saveBtn.textContent = 'Saving...';
-
-      const legs = [];
-      for (let i = 0; i < legRows.length; i += 1) {
-        const r = legRows[i];
-        const stopName = r.querySelector('[data-field="stopName"]').value.trim();
-        let stopCode = r.querySelector('[data-field="stopCode"]').value.trim();
-        const mode = r.querySelector('[data-field="mode"]').value;
-        const line = r.querySelector('[data-field="line"]').value.trim().toUpperCase();
-        const destination = r.querySelector('[data-field="destination"]').value.trim();
-
-        if (!stopName || !line) continue;
-
-        if (!stopCode) {
-          const matches = await queryStopCodeByName(stopName);
-          if (matches.length === 1) {
-            stopCode = matches[0].code;
-          }
-        }
-
-        legs.push({
-          id: `leg-${Date.now()}-${i}`,
-          stopName,
-          stopCode,
-          mode,
-          line,
-          destination
-        });
-      }
-
-      saveBtn.disabled = false;
-      saveBtn.textContent = 'Save Group';
-
-      if (legs.length === 0) {
-        showToast('Each option requires a Stop Name and Line number.', 'error');
-        return;
-      }
-
+      const legs = groupDraftLegs.map(({ labelFromFav, ...leg }) => ({ ...leg, label: (leg.label || '').trim() }));
       if (id) {
         const idx = routeGroups.findIndex((g) => g.id === id);
-        if (idx !== -1) {
-          routeGroups[idx] = { ...routeGroups[idx], name, legs };
-        }
+        if (idx !== -1) routeGroups[idx] = { ...routeGroups[idx], name, legs };
         showToast(`Updated group "${name}".`, 'success');
       } else {
-        routeGroups.unshift({
-          id: `group-${Date.now()}`,
-          name,
-          legs
-        });
+        routeGroups.unshift({ id: `group-${Date.now()}`, name, legs });
         showToast(`Created route group "${name}".`, 'success');
       }
-
       saveGroupsState();
       closeGroupModal();
       refreshAllTelemetry();
