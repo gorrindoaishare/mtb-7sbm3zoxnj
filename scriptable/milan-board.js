@@ -39,16 +39,25 @@ function lastSync() {
   return fm.fileExists(CACHE.synced) ? Number(fm.readString(CACHE.synced)) : 0;
 }
 
+// Lines before any [Group name] are favorites (group ""); later lines belong to that group.
 function parseStops(text) {
-  return text
+  let group = "";
+  const out = [];
+  text
     .split("\n")
     .map((l) => l.trim())
     .filter((l) => l && !l.startsWith("#"))
-    .map((l) => {
+    .forEach((l) => {
+      const h = l.match(/^\[(.*)\]$/);
+      if (h) {
+        group = h[1].trim() || "Group";
+        return;
+      }
       const [code, line, ...label] = l.split(",").map((x) => x.trim());
-      return { code, line: (line || "").toUpperCase(), label: label.join(", ") };
-    })
-    .filter((s) => /^\d{5}$/.test(s.code) && s.line);
+      const s = { code, line: (line || "").toUpperCase(), label: label.join(", "), group };
+      if (/^\d{5}$/.test(s.code) && s.line) out.push(s);
+    });
+  return out;
 }
 
 function parseWait(msg) {
@@ -113,11 +122,18 @@ const rows = stops.map((s) => {
     stopName: L?.name || "",
   };
 });
-rows.sort((a, b) => (a.wait ?? 9999) - (b.wait ?? 9999));
+// Sections: favorites first, then each group in file order; soonest first within each.
+const sections = [];
+for (const r of rows) {
+  let sec = sections.find((x) => x.name === r.group);
+  if (!sec) sections.push((sec = { name: r.group, rows: [] }));
+  sec.rows.push(r);
+}
+sections.forEach((sec) => sec.rows.sort((a, b) => (a.wait ?? 9999) - (b.wait ?? 9999)));
 
 // ---------- widget ----------
 const family = config.widgetFamily || "large";
-const maxRows = family === "small" ? 3 : family === "medium" ? 4 : 9;
+const maxRows = family === "small" ? 3 : family === "medium" ? 4 : 10; // headings count as rows
 const runUrl = (q) => `scriptable:///run/${encodeURIComponent(Script.name())}${q}`;
 
 const w = new ListWidget();
@@ -143,7 +159,8 @@ if (stops.length === 0) {
   t.textColor = syncError ? new Color("#f87171") : Color.gray();
 }
 
-for (const r of rows.slice(0, maxRows)) {
+let budget = maxRows;
+function addRow(r) {
   const s = w.addStack();
   s.centerAlignContent();
   const badge = s.addStack();
@@ -164,6 +181,22 @@ for (const r of rows.slice(0, maxRows)) {
   d.textColor = r.note ? new Color("#f87171") : Color.lightGray();
   d.lineLimit = 1;
   w.addSpacer(3);
+}
+for (const sec of sections) {
+  if (budget <= 0) break;
+  if (sec.name) {
+    if (budget < 2) break; // no orphan headings
+    const gh = w.addText(sec.name);
+    gh.font = Font.semiboldSystemFont(10);
+    gh.textColor = new Color("#34d399");
+    w.addSpacer(2);
+    budget -= 1;
+  }
+  for (const r of sec.rows) {
+    if (budget <= 0) break;
+    addRow(r);
+    budget -= 1;
+  }
 }
 
 w.addSpacer();

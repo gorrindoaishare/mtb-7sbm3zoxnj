@@ -24,8 +24,8 @@
          Worker). With no live data, a line shows "—". Nothing is simulated.
 
     3. GPS NEARBY DISCOVERY:
-       - Clicking "Scan GPS" requests `navigator.geolocation` and queries the
-         CORS-enabled OpenStreetMap Overpass API within a 450m radius.
+       - Clicking "Scan GPS" requests `navigator.geolocation` and finds stops
+         within 450 m in the bundled official stop list (no network lookup).
        - If geolocation is blocked or denied, the scan stops and says so.
 
     4. NO PLACEHOLDER DATA:
@@ -35,37 +35,21 @@
   ========================================================================= -->
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Milan Inbound Transit Board — ATM &amp; Passante</title>
+  <title>Milan stops</title>
 
-  <!-- Tailwind CSS via CDN for responsive utility styling -->
-  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Security: only GitHub's API may be contacted; no third-party scripts.
+       The GitHub key lives in this browser's localStorage, so no outside code runs here. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' https://api.github.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'" />
+  <meta name="referrer" content="no-referrer" />
+
+  <!-- Tailwind, pre-built into app.css (see build/), so no CDN script runs on this page -->
+  <link rel="stylesheet" href="app.css" />
 
   <!-- Google Fonts: Inter (UI readability) + JetBrains Mono (LED countdowns & codes) -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
 
-  <!-- Tailwind Dark-Mode & Custom Palette Configuration -->
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Inter', 'system-ui', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace'],
-          },
-          colors: {
-            board: {
-              bg: '#0b0f17',     // Deep Milan night-slate background
-              card: '#131a26',   // Elevated departure board card surface
-              border: '#243044', // Crisp low-glare card divider border
-            }
-          }
-        }
-      }
-    };
-  </script>
 
   <!-- =========================================================================
     CUSTOM CSS: ANTI-WIGGLE & LED BOARD TELEMETRY STYLING
@@ -151,18 +135,11 @@
         </span>
 
         <h1 class="truncate text-sm sm:text-base font-extrabold tracking-tight text-white">
-          Milan Inbound
+          Milan stops
         </h1>
 
-        <!-- Live Europe/Rome (CET/CEST) Clock -->
-        <span id="milanClock" class="shrink-0 font-mono text-xs font-bold text-amber-400 tabular-nums px-1.5 py-0.5 rounded bg-[#131a26] border border-[#243044]" title="Milan Time (CET/CEST)">
-          --:--
-        </span>
-
-        <!-- Fixed-width (`w-8`) 30-second auto-refresh countdown -->
-        <span id="refreshCountdown" class="shrink-0 font-mono text-[11px] font-bold text-slate-300 tabular-nums w-8 text-center py-0.5 rounded bg-[#131a26] border border-[#243044]" title="Seconds until next telemetry sync">
-          30s
-        </span>
+        <!-- Save status: Saved / Unsaved / Saving / error -->
+        <span id="saveStatus" class="shrink-0 truncate text-[11px] font-semibold text-slate-400">Loading…</span>
       </div>
 
       <!-- Right Cluster: Action Buttons (+ Group, + Stop, Filters ▼) -->
@@ -185,78 +162,22 @@
 
         <button
           type="button"
-          id="filtersToggleBtn"
-          onclick="toggleHeaderDrawer()"
-          aria-expanded="false"
-          aria-controls="headerDrawer"
-          class="whitespace-nowrap inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#131a26] hover:bg-slate-800 text-xs font-semibold text-slate-200 border border-[#243044] transition cursor-pointer"
+          id="saveToGithubBtn"
+          onclick="saveToGitHub()"
+          class="whitespace-nowrap inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold transition cursor-pointer"
         >
-          <!-- Status dot turns emerald when a CORS proxy is configured -->
-          <span id="proxyStatusDot" class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span>
-          <span>Filters</span>
-          <span id="filtersChevron" class="inline-block text-[10px] text-slate-400 transition-transform duration-200">▼</span>
+          <span>Save</span>
         </button>
-      </div>
-    </div>
 
-    <!-- Collapsible Filter & Live CORS Proxy Drawer (Hidden by default) -->
-    <div id="headerDrawer" class="hidden w-full border-t border-slate-800 bg-slate-900/95">
-      <div class="max-w-7xl mx-auto flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 px-3 py-2.5">
-        <!-- Transit Mode & Section Filter Pills -->
-        <div id="filterPills" class="flex flex-wrap items-center gap-1.5">
-          <button type="button" data-filter="all" onclick="setActiveFilter('all')" class="filter-pill px-2.5 py-1 rounded-md text-xs font-bold transition cursor-pointer bg-[#f97316] text-slate-950">
-            All
-          </button>
-          <button type="button" data-filter="groups" onclick="setActiveFilter('groups')" class="filter-pill px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer bg-[#131a26] text-slate-300 hover:bg-slate-800 border border-[#243044]">
-            Route Groups
-          </button>
-          <button type="button" data-filter="stops" onclick="setActiveFilter('stops')" class="filter-pill px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer bg-[#131a26] text-slate-300 hover:bg-slate-800 border border-[#243044]">
-            Stops
-          </button>
-          <button type="button" data-filter="tram" onclick="setActiveFilter('tram')" class="filter-pill px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer bg-[#131a26] text-slate-300 hover:bg-slate-800 border border-[#243044]">
-            🚊 Tram
-          </button>
-          <button type="button" data-filter="train" onclick="setActiveFilter('train')" class="filter-pill px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer bg-[#131a26] text-slate-300 hover:bg-slate-800 border border-[#243044]">
-            🚆 Train
-          </button>
-          <button type="button" data-filter="metro" onclick="setActiveFilter('metro')" class="filter-pill px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer bg-[#131a26] text-slate-300 hover:bg-slate-800 border border-[#243044]">
-            Ⓜ️ Metro
-          </button>
-          <button type="button" data-filter="bus" onclick="setActiveFilter('bus')" class="filter-pill px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer bg-[#131a26] text-slate-300 hover:bg-slate-800 border border-[#243044]">
-            🚌 Bus
-          </button>
-        </div>
-
-        <!-- Optional Cloudflare Worker CORS Proxy Input + Manual Sync -->
-        <div class="flex flex-wrap sm:flex-nowrap items-center gap-1.5 min-w-0">
-          <span id="feedModeBadge" class="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[11px] font-semibold">
-            <span id="feedModeDot" class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
-            <span id="feedModeText">No live data</span>
-          </span>
-
-          <input
-            type="url"
-            id="drawerProxyInput"
-            placeholder="CORS Proxy URL (e.g. https://worker.dev/?url=)"
-            class="min-w-0 flex-1 sm:w-64 px-2.5 py-1 rounded-md bg-[#0b0f17] border border-[#243044] font-mono text-xs text-amber-300 placeholder-slate-500 focus:outline-none focus:border-[#f97316]"
-          />
-
-          <button
-            type="button"
-            onclick="saveDrawerProxySetting()"
-            class="shrink-0 px-2.5 py-1 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold transition cursor-pointer"
-          >
-            Save &amp; Sync
-          </button>
-
-          <button
-            type="button"
-            onclick="manualRefresh()"
-            class="shrink-0 px-2.5 py-1 rounded-md bg-[#131a26] hover:bg-slate-800 text-slate-200 border border-[#243044] text-xs font-semibold transition cursor-pointer"
-          >
-            Refresh Now
-          </button>
-        </div>
+        <button
+          type="button"
+          onclick="openSettingsModal()"
+          title="Settings"
+          aria-label="Settings"
+          class="whitespace-nowrap inline-flex items-center px-2 py-1 rounded-md bg-[#131a26] hover:bg-slate-800 text-xs font-semibold text-slate-200 border border-[#243044] transition cursor-pointer"
+        >
+          ⚙︎
+        </button>
       </div>
     </div>
   </header>
@@ -349,7 +270,7 @@
             </span>
           </div>
           <p id="nearbyStatusSub" class="text-xs text-slate-400 mt-0.5 truncate">
-            Shows every transit line serving stops within 450m. Promote individual lines to Favorites or Route Groups.
+            Tap Scan GPS to list stops within 450 m from the official stop list, then add lines to Favorites or a Route Group.
           </p>
         </div>
 
@@ -369,7 +290,7 @@
   </main>
 
   <footer class="border-t border-[#243044]/70 py-4 px-4 text-center text-[11px] text-slate-500">
-    Milan Inbound Transit Board &bull; ATM GiroMilano &amp; Trenord Passante &bull; Stored locally in browser
+    Stops: Comune di Milano open data (CC BY 4.0) &bull; Directions: ATM &bull; Saved to GitHub for the widget
   </footer>
 
   <!-- =========================================================================
@@ -613,12 +534,45 @@
   </div>
 
   <!-- =========================================================================
+    MODAL 4: SETTINGS (GitHub key, load / open stops.txt)
+  ========================================================================= -->
+  <div id="settingsModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4">
+    <div class="bg-[#131a26] border border-[#243044] rounded-xl max-w-md w-full shadow-2xl overflow-hidden">
+      <div class="px-4 py-3 border-b border-[#243044] flex items-center justify-between gap-2">
+        <h3 class="text-sm font-bold text-white">⚙︎ Settings</h3>
+        <button type="button" onclick="closeSettingsModal()" class="text-slate-400 hover:text-white cursor-pointer">✕</button>
+      </div>
+      <div class="p-4 space-y-4">
+        <div>
+          <label for="githubKeyInput" class="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">GitHub key <span class="font-normal normal-case text-slate-500">(saved only on this device)</span></label>
+          <input type="password" id="githubKeyInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…" class="w-full px-3 py-2 rounded-lg bg-[#0b0f17] border border-[#243044] font-mono text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400" />
+          <div class="flex flex-wrap gap-2 mt-2">
+            <button type="button" onclick="saveGitHubKey()" class="px-3 py-1.5 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold cursor-pointer">Save key</button>
+            <button type="button" onclick="testGitHubKey()" class="px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer">Test key</button>
+            <button type="button" onclick="forgetGitHubKey()" class="px-3 py-1.5 rounded-md bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 text-xs font-semibold cursor-pointer">Remove key</button>
+          </div>
+          <p class="text-[11px] text-slate-400 mt-2">Create one on GitHub: Settings → Developer settings → Fine-grained tokens. Only this repo, permission <span class="text-slate-200">Contents: Read and write</span>.
+            <a href="https://github.com/settings/personal-access-tokens/new" class="text-sky-300 underline">Open GitHub</a></p>
+        </div>
+        <div class="pt-3 border-t border-[#243044]">
+          <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">Sync</div>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" onclick="loadFromGitHub(true)" class="px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer">⤓ Load from GitHub</button>
+            <a id="openStopsFileLink" href="#" class="px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-sky-300 text-xs font-semibold">↗ Open stops.txt</a>
+          </div>
+          <p id="syncInfo" class="text-[11px] text-slate-400 mt-2"></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================================
     APPLICATION JAVASCRIPT — ORGANIZED INTO 6 MODULES
     =========================================================================
     Module 1: Configuration, Constants & Default Milan Data
     Module 2: Application State & `localStorage` Persistence
     Module 3: ATM GiroMilano Telemetry & Deterministic Schedule Engine
-    Module 4: GPS Geolocation & OpenStreetMap Overpass Discovery
+    Module 4: GPS Geolocation & local nearby-stop search
     Module 5: Rendering Engine (Route Groups, Favorite Stops, Nearby Stops)
     Module 6: User Interactions, Inline Line Controls & Modal Controllers
   ========================================================================= -->
@@ -766,15 +720,14 @@
      * 2. Starts the 1-second Milan CET clock and 30-second telemetry countdown.
      * 3. Renders initial Nearby Stops and triggers the first telemetry sync.
      */
-    window.addEventListener('DOMContentLoaded', () => {
+    window.addEventListener('DOMContentLoaded', async () => {
       loadState();
-      loadStopIndex();
-      applyDrawerState();
-      updateMilanClock();
-      setInterval(updateMilanClock, 1000);
-      setInterval(handleCountdownTick, 1000);
+      document.getElementById('openStopsFileLink').href = GITHUB.editUrl;
       renderNearbyStopsGrid();
-      refreshAllTelemetry();
+      renderBoard();
+      await loadStopIndex();
+      renderBoard();
+      await loadFromGitHub(false);
     });
 
     /** Safely reads persisted state from `localStorage`, falling back to defaults */
@@ -813,6 +766,7 @@
       try {
         localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(routeGroups));
       } catch (e) {}
+      setDirty(true);
     }
 
     /** Persists `favoriteStops` to `localStorage` */
@@ -820,6 +774,306 @@
       try {
         localStorage.setItem(STORAGE_KEYS.STOPS, JSON.stringify(favoriteStops));
       } catch (e) {}
+      setDirty(true);
+    }
+
+
+    // =========================================================================
+    // MODULE 2b: GITHUB SYNC (widget/stops.txt)
+    // =========================================================================
+    // File format (also hand-editable on GitHub):
+    //   code, line, label        ← lines before any [header] are Favorite Stops
+    //   [Group name]             ← following lines are that Route Group's legs
+    //   code, line, label
+
+    const GITHUB = {
+      owner: 'gorrindoaishare',
+      repo: 'mtb-7sbm3zoxnj',
+      path: 'widget/stops.txt',
+      get apiUrl() {
+        return `https://api.github.com/repos/${this.owner}/${this.repo}/contents/${this.path}`;
+      },
+      get editUrl() {
+        return `https://github.com/${this.owner}/${this.repo}/edit/main/${this.path}`;
+      }
+    };
+    const KEY_STORAGE = 'milan_board_github_key_v1';
+    const DIRTY_STORAGE = 'milan_board_dirty_v1';
+    let remoteSha = null;
+    let lastSyncNote = '';
+
+    function getGitHubKey() {
+      try {
+        return localStorage.getItem(KEY_STORAGE) || '';
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function isDirty() {
+      try {
+        return localStorage.getItem(DIRTY_STORAGE) === '1';
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function setDirty(flag) {
+      try {
+        if (flag) localStorage.setItem(DIRTY_STORAGE, '1');
+        else localStorage.removeItem(DIRTY_STORAGE);
+      } catch (e) {}
+      updateSaveStatus();
+    }
+
+    function updateSaveStatus(text, tone) {
+      const el = document.getElementById('saveStatus');
+      if (!el) return;
+      const t = text || (isDirty() ? '● Unsaved' : lastSyncNote || '');
+      const c = tone || (isDirty() ? 'text-amber-300' : 'text-slate-400');
+      el.textContent = t;
+      el.className = `shrink-0 truncate text-[11px] font-semibold ${c}`;
+    }
+
+    function utf8ToBase64(str) {
+      const bytes = new TextEncoder().encode(str);
+      let bin = '';
+      bytes.forEach((b) => (bin += String.fromCharCode(b)));
+      return btoa(bin);
+    }
+
+    function base64ToUtf8(b64) {
+      const bin = atob(String(b64).replace(/\s/g, ''));
+      return new TextDecoder().decode(Uint8Array.from(bin, (ch) => ch.charCodeAt(0)));
+    }
+
+    function destFor(code, line) {
+      const opt = (POLE_OPTIONS[code] || []).find((o) => o.line.toUpperCase() === String(line).toUpperCase());
+      return opt?.dest || '';
+    }
+
+    function modeFor(line, fallback) {
+      const m = DIRECTIONS[String(line)]?.mode;
+      return m === 1 ? 'tram' : m === 3 ? 'bus' : fallback || 'tram';
+    }
+
+    function cleanField(v) {
+      return String(v || '').replace(/[,\n\r\[\]#]/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    /** Favorites + groups -> stops.txt text */
+    function serializeStopsFile() {
+      const out = [
+        '# Milan transit widget — stops to show (written by the web app; hand edits are fine)',
+        '#',
+        '# One stop per line:   stop code, line, label (label is optional)',
+        '# Lines before any [Group name] are Favorite Stops; lines after it belong to that group.',
+        '# Lines starting with # are ignored.',
+        ''
+      ];
+      const skipped = [];
+      favoriteStops.forEach((s) => {
+        const code = (s.code || '').trim();
+        if (!/^\d{5}$/.test(code)) {
+          skipped.push(s.nickname || s.name);
+          return;
+        }
+        (s.lines || []).forEach((l) => out.push([code, cleanField(l).toUpperCase(), cleanField(s.nickname)].filter(Boolean).join(', ')));
+      });
+      routeGroups.forEach((g) => {
+        out.push('', `[${cleanField(g.name) || 'Group'}]`);
+        (g.legs || []).forEach((leg) => {
+          const code = (leg.stopCode || '').trim();
+          if (!/^\d{5}$/.test(code)) {
+            skipped.push(`${g.name}: ${leg.stopName}`);
+            return;
+          }
+          out.push([code, cleanField(leg.line).toUpperCase(), cleanField(leg.label)].filter(Boolean).join(', '));
+        });
+      });
+      return { text: out.join('\n') + '\n', skipped };
+    }
+
+    /** stops.txt text -> { favorites, groups } */
+    function parseStopsFile(text) {
+      const favorites = [];
+      const groups = [];
+      let current = null;
+      let n = 0;
+      String(text)
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .forEach((l) => {
+          if (!l || l.startsWith('#')) return;
+          const header = l.match(/^\[(.*)\]$/);
+          if (header) {
+            current = { id: `group-${Date.now()}-${n++}`, name: header[1].trim() || 'Group', legs: [] };
+            groups.push(current);
+            return;
+          }
+          const [code, lineRaw, ...labelParts] = l.split(',').map((x) => x.trim());
+          const line = (lineRaw || '').toUpperCase();
+          const label = labelParts.join(', ');
+          if (!/^\d{5}$/.test(code) || !line) return;
+          const pole = STOP_INDEX.find((x) => x.code === code);
+          const stopName = pole?.name || `Stop ${code}`;
+          if (current) {
+            current.legs.push({
+              id: `leg-${Date.now()}-${n++}`,
+              stopName,
+              stopCode: code,
+              mode: modeFor(line),
+              line,
+              destination: destFor(code, line),
+              label
+            });
+          } else {
+            let fav = favorites.find((f) => f.code === code && f.nickname === label);
+            if (!fav) {
+              fav = { id: `stop-${Date.now()}-${n++}`, nickname: label, name: stopName, code, mode: modeFor(line), lines: [], destinations: {} };
+              favorites.push(fav);
+            }
+            if (!fav.lines.includes(line)) fav.lines.push(line);
+            const d = destFor(code, line);
+            if (d) fav.destinations[line] = d;
+          }
+        });
+      return { favorites, groups };
+    }
+
+    async function fetchRemoteStopsFile() {
+      const headers = { Accept: 'application/vnd.github+json' };
+      const key = getGitHubKey();
+      if (key) headers.Authorization = `Bearer ${key}`;
+      const res = await fetch(`${GITHUB.apiUrl}?ref=main&t=${Date.now()}`, { headers, cache: 'no-store' });
+      if (res.status === 404) return { text: '', sha: null };
+      if (!res.ok) throw new Error(`GitHub HTTP ${res.status}`);
+      const j = await res.json();
+      return { text: base64ToUtf8(j.content || ''), sha: j.sha };
+    }
+
+    /** Pull stops.txt into the editor. `manual` = user tapped Load (may discard unsaved edits). */
+    async function loadFromGitHub(manual) {
+      if (!manual && isDirty()) {
+        lastSyncNote = '';
+        updateSaveStatus('● Unsaved (not reloaded)', 'text-amber-300');
+        return;
+      }
+      if (manual && isDirty() && !window.confirm('Discard unsaved changes and load the list from GitHub?')) return;
+      updateSaveStatus('Loading…');
+      try {
+        await loadStopIndex();
+        const { text, sha } = await fetchRemoteStopsFile();
+        remoteSha = sha;
+        const parsed = parseStopsFile(text);
+        favoriteStops = parsed.favorites;
+        routeGroups = parsed.groups;
+        try {
+          localStorage.setItem(STORAGE_KEYS.STOPS, JSON.stringify(favoriteStops));
+          localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(routeGroups));
+        } catch (e) {}
+        lastSyncNote = 'Synced';
+        setDirty(false);
+        renderBoard();
+        setSyncInfo(`Loaded ${favoriteStops.length} stop(s) and ${routeGroups.length} group(s) at ${new Date().toLocaleTimeString()}.`);
+        if (manual) showToast('Loaded from GitHub.', 'success');
+      } catch (e) {
+        updateSaveStatus('Offline: showing saved copy', 'text-rose-300');
+        if (manual) showToast(`Couldn't load: ${e.message}`, 'error');
+      }
+    }
+
+    async function saveToGitHub() {
+      const key = getGitHubKey();
+      if (!key) {
+        showToast('Add your GitHub key in Settings first.', 'info');
+        openSettingsModal();
+        return;
+      }
+      const btn = document.getElementById('saveToGithubBtn');
+      btn.disabled = true;
+      updateSaveStatus('Saving…');
+      try {
+        const { text, skipped } = serializeStopsFile();
+        if (remoteSha === null) {
+          const remote = await fetchRemoteStopsFile();
+          remoteSha = remote.sha;
+        }
+        const body = { message: 'Update widget stops from web app', content: utf8ToBase64(text), branch: 'main' };
+        if (remoteSha) body.sha = remoteSha;
+        const res = await fetch(GITHUB.apiUrl, {
+          method: 'PUT',
+          headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        if (res.status === 409 || res.status === 422) {
+          throw new Error('stops.txt changed on GitHub since you loaded it. Load from GitHub, redo the change, then Save.');
+        }
+        if (res.status === 401 || res.status === 403) throw new Error('GitHub refused the key. Check it in Settings.');
+        if (!res.ok) throw new Error(`GitHub HTTP ${res.status}`);
+        const j = await res.json();
+        remoteSha = j.content?.sha || null;
+        lastSyncNote = 'Saved';
+        setDirty(false);
+        setSyncInfo(`Saved at ${new Date().toLocaleTimeString()}. Tap Sync on the widget to update it now.`);
+        showToast(
+          skipped.length ? `Saved. Skipped (no stop code): ${skipped.join('; ')}` : 'Saved to GitHub. Tap Sync on the widget.',
+          skipped.length ? 'info' : 'success'
+        );
+      } catch (e) {
+        updateSaveStatus('Save failed', 'text-rose-300');
+        showToast(e.message, 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function setSyncInfo(text) {
+      const el = document.getElementById('syncInfo');
+      if (el) el.textContent = text;
+    }
+
+    function openSettingsModal() {
+      document.getElementById('githubKeyInput').value = getGitHubKey();
+      const m = document.getElementById('settingsModal');
+      m.classList.remove('hidden');
+      m.classList.add('flex');
+    }
+
+    function closeSettingsModal() {
+      const m = document.getElementById('settingsModal');
+      m.classList.add('hidden');
+      m.classList.remove('flex');
+    }
+
+    function saveGitHubKey() {
+      const v = document.getElementById('githubKeyInput').value.trim();
+      try {
+        if (v) localStorage.setItem(KEY_STORAGE, v);
+        else localStorage.removeItem(KEY_STORAGE);
+      } catch (e) {}
+      showToast(v ? 'Key saved on this device.' : 'Key removed.', 'success');
+    }
+
+    function forgetGitHubKey() {
+      document.getElementById('githubKeyInput').value = '';
+      saveGitHubKey();
+    }
+
+    async function testGitHubKey() {
+      const key = document.getElementById('githubKeyInput').value.trim() || getGitHubKey();
+      if (!key) return showToast('Paste a key first.', 'info');
+      try {
+        const res = await fetch(`https://api.github.com/repos/${GITHUB.owner}/${GITHUB.repo}`, {
+          headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${key}` },
+          cache: 'no-store'
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const j = await res.json();
+        showToast('Key works: GitHub accepted it for this repo.', 'success');
+      } catch (e) {
+        showToast(`Key test failed: ${e.message}`, 'error');
+      }
     }
 
 
@@ -848,66 +1102,10 @@
      * - Any stop without a code (or if the proxy is unreachable) automatically
      *   falls back to the deterministic Milan timetable engine.
      */
-    async function refreshAllTelemetry(showFeedback = false) {
-      const uniqueCodes = new Set();
-
-      routeGroups.forEach((group) => {
-        (group.legs || []).forEach((leg) => {
-          if ((leg.stopCode || '').trim()) uniqueCodes.add(leg.stopCode.trim());
-        });
-      });
-
-      favoriteStops.forEach((stop) => {
-        if ((stop.code || '').trim()) uniqueCodes.add(stop.code.trim());
-      });
-
-      let liveStopsCount = 0;
-
-      if (corsProxyUrl && uniqueCodes.size > 0) {
-        await Promise.all(
-          Array.from(uniqueCodes).map(async (code) => {
-            try {
-              // Verified 2026-11-28: /linesummary returns live WaitMessage per line (/lines is 404)
-              const target = `https://giromilano.atm.it/proxy.tpportal/api/tpPortal/tpl/stops/${encodeURIComponent(code)}/linesummary`;
-              const controller = new AbortController();
-              const timer = setTimeout(() => controller.abort(), 5000);
-
-              const res = await fetch(buildProxiedUrl(target), {
-                headers: { Accept: 'application/json' },
-                signal: controller.signal
-              });
-              clearTimeout(timer);
-
-              if (res.ok) {
-                const payload = await res.json();
-                const parsedMap = parseGiroMilanoStopLines(payload);
-                if (Object.keys(parsedMap).length > 0) {
-                  liveCodeCache[code] = { status: 'live', linesMap: parsedMap };
-                  liveStopsCount += 1;
-                  return;
-                }
-              }
-            } catch (err) {
-              // Network/CORS failure for this stop code; fall back to timetable
-            }
-            delete liveCodeCache[code];
-          })
-        );
-      } else {
-        liveCodeCache = {};
-      }
-
-      updateFeedStatusBadge(liveStopsCount, uniqueCodes.size);
+    // Live times are shown by the Scriptable widget (ATM blocks the web proxy),
+    // so the web app only re-renders. Kept as a function because many actions call it.
+    function refreshAllTelemetry() {
       renderBoard();
-
-      if (showFeedback) {
-        showToast(
-          liveStopsCount > 0
-            ? `Synced ${liveStopsCount} stop code(s) with live ATM telemetry.`
-            : 'Refreshed. No live data yet.',
-          liveStopsCount > 0 ? 'success' : 'info'
-        );
-      }
     }
 
     /**
@@ -1044,7 +1242,7 @@
       }
 
       try {
-        nearbyStops = await fetchNearbyStopsFromOverpass(coords.lat, coords.lon, 450);
+        nearbyStops = await findNearbyStopsLocally(coords.lat, coords.lon, 450);
         renderNearbyStopsGrid();
         if (sub) {
           sub.textContent = `${nearbyStops.length} stops within 450m of your location (${coords.lat.toFixed(4)}, ${coords.lon.toFixed(4)}).`;
@@ -1093,68 +1291,22 @@
       });
     }
 
-    /**
-     * Queries the CORS-enabled OpenStreetMap Overpass API for bus, tram, metro,
-     * and railway stops within `radiusMeters` of `(lat, lon)` and sorts them by
-     * walking distance.
-     */
-    async function fetchNearbyStopsFromOverpass(lat, lon, radiusMeters) {
-      const results = [];
-      const seen = new Set();
-
-      const query = `[out:json][timeout:6];(node(around:${radiusMeters},${lat},${lon})["highway"="bus_stop"];node(around:${radiusMeters},${lat},${lon})["railway"~"tram_stop|station|halt|subway_entrance"];);out body 25;`;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6500);
-
-      const res = await fetch('https://overpass-api.de/api/interpreter', {
-        method: 'POST',
-        body: `data=${encodeURIComponent(query)}`,
-        signal: controller.signal
-      });
-      clearTimeout(timer);
-
-      if (!res.ok) throw new Error('Overpass HTTP error');
-      const json = await res.json();
-
-      (json.elements || []).forEach((el) => {
-        const tags = el.tags || {};
-        const name = tags.name || tags['name:it'] || 'Milan Transit Stop';
-        let code = (tags.ref || tags['ref:atm'] || '').trim();
-        let lines = (tags.route_ref || '')
-          .split(/[;,]/)
-          .map((s) => s.trim())
-          .filter(Boolean);
-
-        let mode = 'bus';
-        if (tags.railway === 'subway_entrance') mode = 'metro';
-        else if (tags.railway === 'station' || tags.railway === 'halt') mode = 'train';
-        else if (tags.railway === 'tram_stop') mode = 'tram';
-
-        // Enrich with known Milan dictionary data if OSM tags omit `route_ref` or `ref`
-        const knownMatch = MILAN_KNOWN_STOPS.find(
-          (m) => m.name.toLowerCase().includes(name.toLowerCase()) || name.toLowerCase().includes(m.name.toLowerCase())
-        );
-        if (knownMatch) {
-          if (!code) code = knownMatch.code;
-          if (lines.length === 0) lines = [...knownMatch.lines];
-        }
-
-        const distanceMeters = Math.round(haversineMeters(lat, lon, el.lat, el.lon));
-        const key = `${name.toLowerCase()}|${code}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          results.push({
-            name,
-            code,
-            mode,
-            distanceMeters,
-            lines,
-            destination: knownMatch?.direction || ''
-          });
-        }
-      });
-
-      return results.sort((a, b) => a.distanceMeters - b.distanceMeters).slice(0, 9);
+    /** Nearest stop poles from the official stop list (no network lookup) */
+    async function findNearbyStopsLocally(lat, lon, radiusMeters) {
+      await loadStopIndex();
+      if (stopIndexStatus !== 'ready') throw new Error('Stop list unavailable');
+      return STOP_INDEX.map((p) => ({ p, d: haversineMeters(lat, lon, p.lat, p.lon) }))
+        .filter((x) => x.d <= radiusMeters)
+        .sort((a, b) => a.d - b.d)
+        .slice(0, 12)
+        .map(({ p, d }) => ({
+          name: p.name,
+          code: p.code,
+          mode: modeFor(p.lines[0]),
+          distanceMeters: Math.round(d),
+          lines: p.lines,
+          destination: ''
+        }));
     }
 
     /** Computes great-circle distance in meters between two `(lat, lon)` pairs */
@@ -1292,11 +1444,11 @@
               );
               return {
                 ...dep,
-                stopName: leg.stopName,
+                destination: leg.destination || destFor((leg.stopCode || '').trim(), leg.line),
+                stopName: leg.label || leg.stopName,
                 stopCode: (leg.stopCode || '').trim()
               };
-            })
-            .sort((a, b) => waitSortKey(a.waitMinutes) - waitSortKey(b.waitMinutes));
+            });
 
           const rowsHtml = unifiedArrivals
             .map((item) => {
@@ -1325,7 +1477,7 @@
 
                   <div class="min-w-0 flex-1">
                     <div class="truncate text-sm font-bold text-white leading-tight">
-                      ${escapeHtml(item.destination)}
+                      ${item.destination ? `→ ${escapeHtml(item.destination)}` : '<span class="text-slate-400 font-normal">Direction not listed</span>'}
                     </div>
                     <div class="flex items-center gap-1.5 mt-0.5 min-w-0">
                       <span class="truncate text-[11px] text-slate-400">
@@ -1335,9 +1487,6 @@
                     </div>
                   </div>
 
-                  <div class="shrink-0 w-16 text-right font-mono text-xs sm:text-sm font-bold tabular-nums ${ledColorClass}">
-                    ${escapeHtml(waitLabel)}
-                  </div>
                 </div>
               `;
             })
@@ -1357,7 +1506,7 @@
                       </h3>
                     </div>
                     <p class="truncate text-xs text-slate-400 mt-1">
-                      ${matchingLegs.length} combined stop option${matchingLegs.length === 1 ? '' : 's'} &bull; Sorted by earliest arrival
+                      ${matchingLegs.length} option${matchingLegs.length === 1 ? '' : 's'} &bull; widget sorts by soonest
                     </p>
                   </div>
 
@@ -1450,10 +1599,11 @@
                 cleanCode,
                 stop.mode,
                 lineCode,
-                stop.destinations?.[lineCode.toUpperCase()] ? `→ ${stop.destinations[lineCode.toUpperCase()]}` : ''
+                stop.destinations?.[lineCode.toUpperCase()] || destFor(cleanCode, lineCode)
+                  ? `→ ${stop.destinations?.[lineCode.toUpperCase()] || destFor(cleanCode, lineCode)}`
+                  : 'Direction not listed'
               )
-            )
-            .sort((a, b) => waitSortKey(a.waitMinutes) - waitSortKey(b.waitMinutes));
+            );
 
           const rowsHtml = departures
             .map((dep) => {
@@ -1491,9 +1641,6 @@
                     ✕
                   </button>
 
-                  <div class="shrink-0 w-16 text-right font-mono text-xs sm:text-sm font-bold tabular-nums ${ledColorClass}">
-                    ${escapeHtml(waitLabel)}
-                  </div>
                 </div>
               `;
             })
@@ -1598,18 +1745,17 @@
 
           const allLinesHtml = (stop.lines || [])
             .map((lineCode) => {
-              const mode = inferLineMode(lineCode, stop.mode);
+              const mode = modeFor(lineCode, stop.mode);
               const badgeCls = getLineBadgeClasses(lineCode, mode);
-              const dep = getDepartureForStopAndLine(stop.name, stop.code, mode, lineCode, stop.destination);
-              const waitText = dep.waitMinutes == null ? '—' : dep.waitMinutes === 0 ? 'In arrivo' : `${dep.waitMinutes}m`;
+              const dest = destFor(stop.code, lineCode);
 
               return `
                 <div class="inline-flex items-center gap-1.5 pl-1 pr-1.5 py-1 rounded-lg bg-[#0b0f17] border border-[#243044]">
                   <span class="px-1.5 py-0.5 rounded font-mono text-[11px] font-extrabold ${badgeCls}">
                     ${escapeHtml(lineCode)}
                   </span>
-                  <span class="font-mono text-[11px] font-bold text-slate-300 tabular-nums">
-                    ${escapeHtml(waitText)}
+                  <span class="text-[11px] text-slate-300">
+                    ${dest ? `→ ${escapeHtml(dest)}` : '<span class="text-slate-500">direction not listed</span>'}
                   </span>
                   <button
                     type="button"
@@ -1815,7 +1961,7 @@
         stopCode: nearby.code || '',
         mode,
         line: String(lineCode).trim().toUpperCase(),
-        destination: nearby.destination || `Inbound • ${nearby.name}`
+        destination: destFor(nearby.code, lineCode)
       };
 
       document.getElementById('promoteSummary').innerHTML = `
