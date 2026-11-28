@@ -98,6 +98,16 @@ await Promise.all(
   })
 );
 
+// A group stop without its own nickname borrows one from a stop at the same code
+// (same line first, then any line) that has a label.
+function nicknameFor(s) {
+  if (s.label) return s.label;
+  const same = stops.find((x) => x.code === s.code && x.line === s.line && x.label);
+  if (same) return same.label;
+  const any = stops.find((x) => x.code === s.code && x.label);
+  return any ? any.label : "";
+}
+
 const rows = stops.map((s) => {
   const info = directions[s.line];
   const dirHit = info ? Object.values(info.dirs).filter((d) => d.stops.includes(s.code)) : [];
@@ -114,6 +124,7 @@ const rows = stops.map((s) => {
   }
   return {
     ...s,
+    label: nicknameFor(s),
     dest,
     mode,
     waitText,
@@ -282,8 +293,15 @@ async function presentTable() {
         const wt = row.addText(r.waitText);
         wt.widthWeight = 22;
         wt.titleFont = Font.boldMonospacedSystemFont(17);
-        const label = r.label || r.stopName || `#${r.code}`;
-        const d = row.addText(label, r.note ? r.note : r.dest ? `→ ${r.dest}` : "");
+        const stopName = r.stopName || `Stop #${r.code}`;
+        const top = r.label || stopName;
+        const where = r.label ? stopName : "";
+        const bottom = r.note
+          ? [where, r.note].filter(Boolean).join(" · ")
+          : r.dest
+          ? `${where ? `${where} ` : ""}→ ${r.dest}`
+          : where;
+        const d = row.addText(top, bottom);
         d.widthWeight = 66;
         d.titleFont = Font.systemFont(15);
         d.subtitleFont = Font.systemFont(12);
