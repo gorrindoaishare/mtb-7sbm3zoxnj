@@ -8,6 +8,6 @@
 12418, 19, 19 towards Sempione
 
 [Home]
-12412, 5
-12418, 33
-12418, 19
+12412, 5, Tram to centrale
+12418, 33, 33 towards Garibaldi
+12418, 19, 19 towards sempione
