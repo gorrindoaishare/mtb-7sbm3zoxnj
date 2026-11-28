@@ -5,6 +5,10 @@
 # Lines starting with # are ignored.
 
 
+[Home -> Loreto]
+17255, 62, Via Piola and straight north
+17273, 92, Near Police station
+
 [Home -> Porta Romana]
 12170, 62
 17388, 92, Police Academy
