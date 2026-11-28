@@ -67,10 +67,10 @@ function parseWait(msg) {
   return m ? parseInt(m[1], 10) : null;
 }
 
-// ---------- main ----------
-const wantSync = args.queryParameters?.sync === "1";
+// ---------- data ----------
+async function loadBoard(forceSync) {
 let syncError = null;
-if (wantSync || !fm.fileExists(CACHE.stops) || Date.now() - lastSync() > AUTO_SYNC_MINUTES * 60000) {
+if (forceSync || !fm.fileExists(CACHE.stops) || Date.now() - lastSync() > AUTO_SYNC_MINUTES * 60000) {
   try {
     await syncFromRepo();
   } catch (e) {
@@ -130,6 +130,11 @@ for (const r of rows) {
   sec.rows.push(r);
 }
 sections.forEach((sec) => sec.rows.sort((a, b) => (a.wait ?? 9999) - (b.wait ?? 9999)));
+return { stops, sections, syncError };
+}
+
+const wantSync = args.queryParameters?.sync === "1";
+let { stops, sections, syncError } = await loadBoard(wantSync);
 
 // ---------- widget ----------
 const family = config.widgetFamily || "large";
@@ -220,15 +225,97 @@ if (syncError && stops.length) {
 
 w.refreshAfterDate = new Date(Date.now() + 60 * 1000); // iOS decides actual timing
 
+// ---------- in-app screen (opened from the app or a home-screen icon) ----------
+async function presentTable() {
+  const table = new UITable();
+  table.showSeparators = true;
+  let busy = "";
+
+  function build() {
+    table.removeAllRows();
+    const head = new UITableRow();
+    head.isHeader = true;
+    head.height = 52;
+    const t = head.addText("Milano", busy || `Updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
+    t.titleColor = new Color("#f97316");
+    t.titleFont = Font.boldSystemFont(22);
+    t.subtitleColor = Color.gray();
+    table.addRow(head);
+
+    const actions = new UITableRow();
+    actions.height = 50;
+    const bRefresh = actions.addButton("⟳ Refresh");
+    bRefresh.onTap = () => reload(false);
+    const bSync = actions.addButton("↻ Sync");
+    bSync.onTap = () => reload(true);
+    const bEdit = actions.addButton("✎ Edit stops");
+    bEdit.onTap = () => Safari.open(EDIT_URL);
+    table.addRow(actions);
+
+    if (syncError) {
+      const e = new UITableRow();
+      e.addText(`Sync failed: ${syncError}`).titleColor = new Color("#f87171");
+      table.addRow(e);
+    }
+    if (stops.length === 0) {
+      const e = new UITableRow();
+      e.addText("No stops yet. Tap Edit stops to add some.");
+      table.addRow(e);
+    }
+
+    for (const sec of sections) {
+      if (sec.name) {
+        const h = new UITableRow();
+        h.height = 36;
+        const ht = h.addText(sec.name);
+        ht.titleFont = Font.semiboldSystemFont(15);
+        ht.titleColor = new Color("#10b981");
+        table.addRow(h);
+      }
+      for (const r of sec.rows) {
+        const row = new UITableRow();
+        row.height = 56;
+        const ln = row.addText(r.line);
+        ln.widthWeight = 12;
+        ln.titleFont = Font.boldMonospacedSystemFont(17);
+        ln.titleColor = new Color(r.mode === "bus" ? "#0ea5e9" : "#f97316");
+        const wt = row.addText(r.waitText);
+        wt.widthWeight = 22;
+        wt.titleFont = Font.boldMonospacedSystemFont(17);
+        const label = r.label || r.stopName || `#${r.code}`;
+        const d = row.addText(label, r.note ? r.note : r.dest ? `→ ${r.dest}` : "");
+        d.widthWeight = 66;
+        d.titleFont = Font.systemFont(15);
+        d.subtitleFont = Font.systemFont(12);
+        d.subtitleColor = r.note ? new Color("#f87171") : Color.gray();
+        table.addRow(row);
+      }
+    }
+    table.reload();
+  }
+
+  async function reload(sync) {
+    busy = sync ? "Syncing with GitHub…" : "Refreshing…";
+    build();
+    ({ stops, sections, syncError } = await loadBoard(sync));
+    busy = "";
+    build();
+  }
+
+  build();
+  await table.present(false);
+}
+
 if (config.runsInWidget) {
   Script.setWidget(w);
-} else if (wantSync) {
+} else if (wantSync && !config.runsInApp) {
+  // Sync tapped on the widget while Scriptable wasn't foreground: confirm briefly
   const a = new Alert();
   a.title = syncError ? "Sync failed" : "Synced";
   a.message = syncError || `${stops.length} stop${stops.length === 1 ? "" : "s"} loaded from GitHub. The widget updates on its next refresh.`;
   a.addAction("OK");
   await a.present();
 } else {
-  await w.presentLarge();
+  await presentTable();
 }
 Script.complete();
