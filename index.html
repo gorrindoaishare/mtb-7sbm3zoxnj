@@ -1,0 +1,2468 @@
+<!DOCTYPE html>
+<html lang="en" class="dark overflow-x-hidden">
+<head>
+  <!-- =========================================================================
+    MILAN INBOUND TRANSIT BOARD (ATM MILANO & TRENORD PASSANTE)
+    Single-File Self-Contained Web Application
+    =========================================================================
+    ARCHITECTURE & DEPLOYMENT OVERVIEW FOR DEVELOPERS:
+    1. STORAGE (Zero-Backend):
+       - All user customizations (Route Groups, Favorite Stops, selected line
+         numbers, CORS proxy URL, and header drawer state) are saved directly
+         in the browser's `localStorage` under the `STORAGE_KEYS` defined in
+         Module 1.
+       - Hosting this single file as `index.html` on GitHub Pages, Netlify, or
+         Vercel works out of the box without any server or database.
+
+    2. LIVE DATA vs. SCHEDULE SIMULATION:
+       - ATM Milano's web portal (`giromilano.atm.it`) serves live vehicle
+         countdowns at `/proxy.tpportal/api/tpPortal/tpl/stops/{code}/linesummary`
+         (unofficial; verified 2026-11-28). Stop codes = `id_amat` in the
+         Comune di Milano stop list (stops.txt).
+       - Because `giromilano.atm.it` blocks direct browser CORS requests, this
+         app supports an optional CORS Proxy URL (e.g. a small Cloudflare
+         Worker). With no live data, a line shows "—". Nothing is simulated.
+
+    3. GPS NEARBY DISCOVERY:
+       - Clicking "Scan GPS" requests `navigator.geolocation` and queries the
+         CORS-enabled OpenStreetMap Overpass API within a 450m radius.
+       - If geolocation is blocked or denied, the scan stops and says so.
+
+    4. NO PLACEHOLDER DATA:
+       - The app ships empty. Stops and groups are added by the user and
+         saved only in that browser. The repo is public: never hardcode
+         personal stops here.
+  ========================================================================= -->
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Milan Inbound Transit Board — ATM &amp; Passante</title>
+
+  <!-- Tailwind CSS via CDN for responsive utility styling -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Google Fonts: Inter (UI readability) + JetBrains Mono (LED countdowns & codes) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind Dark-Mode & Custom Palette Configuration -->
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            board: {
+              bg: '#0b0f17',     // Deep Milan night-slate background
+              card: '#131a26',   // Elevated departure board card surface
+              border: '#243044', // Crisp low-glare card divider border
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- =========================================================================
+    CUSTOM CSS: ANTI-WIGGLE & LED BOARD TELEMETRY STYLING
+    =========================================================================
+    Why these rules exist:
+    1. `overflow-x: hidden` on `html, body` prevents horizontal scrollbar jitter
+       on mobile viewports or narrow split-screen windows.
+    2. `.tabular-nums` forces monospace digit widths on the CET clock, the 30s
+       sync timer, and arrival wait minutes so numbers ticking from `10` to `9`
+       never shift neighboring badges sideways.
+    3. `@keyframes ledPulse` animates ONLY `opacity` and `text-shadow`—never
+       `transform: scale(...)`—so pulsing "In arrivo" / "1 min" rows never
+       cause sub-pixel layout reflow or horizontal frame wiggle.
+  ========================================================================= -->
+  <style>
+    html, body {
+      max-width: 100%;
+      overflow-x: hidden;
+      background-color: #0b0f17;
+      color: #f1f5f9;
+      font-family: 'Inter', system-ui, sans-serif;
+    }
+
+    /* Enforce equal-width digits so ticking countdowns never shift layout */
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Opacity & LED glow pulse for imminent arrivals (0–1 min) */
+    @keyframes ledPulse {
+      0%, 100% {
+        opacity: 1;
+        text-shadow: 0 0 10px rgba(251, 191, 36, 0.45);
+      }
+      50% {
+        opacity: 0.45;
+        text-shadow: none;
+      }
+    }
+
+    .led-arriving {
+      animation: ledPulse 1.4s ease-in-out infinite;
+    }
+
+    /* Subtle dark scrollbars for modal lists */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0b0f17;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #243044;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #334155;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col overflow-x-hidden selection:bg-orange-500/30 selection:text-orange-200">
+
+  <!-- Non-blocking Toast Notification Container (replaces browser alert()) -->
+  <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-xs sm:max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+
+  <!-- =========================================================================
+    HEADER: COMPACT SINGLE-ROW TOP BAR + COLLAPSIBLE FILTER/SYNC DRAWER
+    =========================================================================
+    - Collapsed height is ~44px to maximize vertical space for departure rows.
+    - Uses `min-w-0` + `truncate` on the title and `shrink-0` on badges/buttons
+      so elements never overlap even on narrow 320px mobile screens.
+    - Clicking "Filters ▼" toggles `#headerDrawer` and persists open/closed
+      state in `localStorage`.
+  ========================================================================= -->
+  <header class="sticky top-0 z-30 w-full bg-[#0b0f17]/95 backdrop-blur-md border-b border-[#243044]">
+    <!-- Top Bar (~44px tall) -->
+    <div class="max-w-7xl mx-auto flex items-center justify-between gap-2 px-3 py-1.5 min-h-[44px]">
+      <!-- Left Cluster: Brand Badge + Truncated Title + Milan CET Clock + Sync Timer -->
+      <div class="min-w-0 flex-1 flex items-center gap-2">
+        <span class="shrink-0 inline-flex items-center justify-center w-6 h-6 rounded bg-[#f97316] text-slate-950 font-mono text-[11px] font-extrabold tracking-tight" title="ATM Milano &amp; Passante">
+          ATM
+        </span>
+
+        <h1 class="truncate text-sm sm:text-base font-extrabold tracking-tight text-white">
+          Milan Inbound
+        </h1>
+
+        <!-- Live Europe/Rome (CET/CEST) Clock -->
+        <span id="milanClock" class="shrink-0 font-mono text-xs font-bold text-amber-400 tabular-nums px-1.5 py-0.5 rounded bg-[#131a26] border border-[#243044]" title="Milan Time (CET/CEST)">
+          --:--
+        </span>
+
+        <!-- Fixed-width (`w-8`) 30-second auto-refresh countdown -->
+        <span id="refreshCountdown" class="shrink-0 font-mono text-[11px] font-bold text-slate-300 tabular-nums w-8 text-center py-0.5 rounded bg-[#131a26] border border-[#243044]" title="Seconds until next telemetry sync">
+          30s
+        </span>
+      </div>
+
+      <!-- Right Cluster: Action Buttons (+ Group, + Stop, Filters ▼) -->
+      <div class="shrink-0 flex items-center gap-1.5">
+        <button
+          type="button"
+          onclick="openGroupModal()"
+          class="whitespace-nowrap inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-xs font-bold transition cursor-pointer"
+        >
+          <span>+ Group</span>
+        </button>
+
+        <button
+          type="button"
+          onclick="openStopModal()"
+          class="whitespace-nowrap inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#f97316] hover:bg-orange-400 text-slate-950 text-xs font-extrabold transition cursor-pointer"
+        >
+          <span>+ Stop</span>
+        </button>
+
+        <button
+          type="button"
+          id="filtersToggleBtn"
+          onclick="toggleHeaderDrawer()"
+          aria-expanded="false"
+          aria-controls="headerDrawer"
+          class="whitespace-nowrap inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#131a26] hover:bg-slate-800 text-xs font-semibold text-slate-200 border border-[#243044] transition cursor-pointer"
+        >
+          <!-- Status dot turns emerald when a CORS proxy is configured -->
+          <span id="proxyStatusDot" class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span>
+          <span>Filters</span>
+          <span id="filtersChevron" class="inline-block text-[10px] text-slate-400 transition-transform duration-200">▼</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Collapsible Filter & Live CORS Proxy Drawer (Hidden by default) -->
+    <div id="headerDrawer" class="hidden w-full border-t border-slate-800 bg-slate-900/95">
+      <div class="max-w-7xl mx-auto flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 px-3 py-2.5">
+        <!-- Transit Mode & Section Filter Pills -->
+        <div id="filterPills" class="flex flex-wrap items-center gap-1.5">
+          <button type="button" data-filter="all" onclick="setActiveFilter('all')" class="filter-pill px-2.5 py-1 rounded-md text-xs font-bold transition cursor-pointer bg-[#f97316] text-slate-950">
+            All
+          </button>
+          <button type="button" data-filter="groups" onclick="setActiveFilter('groups')" class="filter-pill px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer bg-[#131a26] text-slate-300 hover:bg-slate-800 border border-[#243044]">
+            Route Groups
+          </button>
+          <button type="button" data-filter="stops" onclick="setActiveFilter('stops')" class="filter-pill px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer bg-[#131a26] text-slate-300 hover:bg-slate-800 border border-[#243044]">
+            Stops
+          </button>
+          <button type="button" data-filter="tram" onclick="setActiveFilter('tram')" class="filter-pill px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer bg-[#131a26] text-slate-300 hover:bg-slate-800 border border-[#243044]">
+            🚊 Tram
+          </button>
+          <button type="button" data-filter="train" onclick="setActiveFilter('train')" class="filter-pill px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer bg-[#131a26] text-slate-300 hover:bg-slate-800 border border-[#243044]">
+            🚆 Train
+          </button>
+          <button type="button" data-filter="metro" onclick="setActiveFilter('metro')" class="filter-pill px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer bg-[#131a26] text-slate-300 hover:bg-slate-800 border border-[#243044]">
+            Ⓜ️ Metro
+          </button>
+          <button type="button" data-filter="bus" onclick="setActiveFilter('bus')" class="filter-pill px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer bg-[#131a26] text-slate-300 hover:bg-slate-800 border border-[#243044]">
+            🚌 Bus
+          </button>
+        </div>
+
+        <!-- Optional Cloudflare Worker CORS Proxy Input + Manual Sync -->
+        <div class="flex flex-wrap sm:flex-nowrap items-center gap-1.5 min-w-0">
+          <span id="feedModeBadge" class="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[11px] font-semibold">
+            <span id="feedModeDot" class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
+            <span id="feedModeText">No live data</span>
+          </span>
+
+          <input
+            type="url"
+            id="drawerProxyInput"
+            placeholder="CORS Proxy URL (e.g. https://worker.dev/?url=)"
+            class="min-w-0 flex-1 sm:w-64 px-2.5 py-1 rounded-md bg-[#0b0f17] border border-[#243044] font-mono text-xs text-amber-300 placeholder-slate-500 focus:outline-none focus:border-[#f97316]"
+          />
+
+          <button
+            type="button"
+            onclick="saveDrawerProxySetting()"
+            class="shrink-0 px-2.5 py-1 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold transition cursor-pointer"
+          >
+            Save &amp; Sync
+          </button>
+
+          <button
+            type="button"
+            onclick="manualRefresh()"
+            class="shrink-0 px-2.5 py-1 rounded-md bg-[#131a26] hover:bg-slate-800 text-slate-200 border border-[#243044] text-xs font-semibold transition cursor-pointer"
+          >
+            Refresh Now
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- =========================================================================
+    MAIN WORKSPACE: THREE DISTINCT TRANSIT SECTIONS
+    =========================================================================
+    - Section 1: Multi-Stop Route Groups (combines different lines from
+      different nearby stops into one chronologically sorted departure card).
+    - Section 2: Favorite Stops (strictly shows ONLY the line numbers the
+      user explicitly added to each stop, with inline `+ Line` controls).
+    - Section 3: Nearby Stops — All Lines (GPS discovery board showing every
+      line at stops within 450m, with `+Fav` and `+Grp` promotion buttons).
+  ========================================================================= -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-8">
+
+    <!-- ===================================================================== -->
+    <!-- SECTION 1: MULTI-STOP ROUTE GROUPS (e.g., "Ways to Centrale")         -->
+    <!-- ===================================================================== -->
+    <section id="groupsSection" class="space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <div class="min-w-0 flex items-center gap-2">
+          <h2 class="truncate text-sm sm:text-base font-extrabold uppercase tracking-wider text-slate-200">
+            Route Groups
+          </h2>
+          <span id="groupsCountBadge" class="shrink-0 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono text-[11px] font-bold">
+            0
+          </span>
+        </div>
+        <button
+          type="button"
+          onclick="openGroupModal()"
+          class="shrink-0 text-xs font-semibold text-emerald-400 hover:text-emerald-300 transition cursor-pointer"
+        >
+          + New Multi-Stop Group
+        </button>
+      </div>
+
+      <!-- Responsive 1-to-2 column grid of Route Group cards -->
+      <div id="groupsGrid" class="grid grid-cols-1 lg:grid-cols-2 gap-4"></div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- SECTION 2: FAVORITE STOPS (STRICTLY FILTERED TO SELECTED LINES ONLY)  -->
+    <!-- ===================================================================== -->
+    <section id="stopsSection" class="space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <div class="min-w-0 flex items-center gap-2">
+          <h2 class="truncate text-sm sm:text-base font-extrabold uppercase tracking-wider text-slate-200">
+            Favorite Stops <span class="text-slate-500 font-normal normal-case text-xs">(Selected Lines Only)</span>
+          </h2>
+          <span id="stopsCountBadge" class="shrink-0 px-2 py-0.5 rounded-full bg-orange-500/15 text-orange-300 border border-orange-500/30 font-mono text-[11px] font-bold">
+            0
+          </span>
+        </div>
+        <button
+          type="button"
+          onclick="openStopModal()"
+          class="shrink-0 text-xs font-semibold text-[#f97316] hover:text-orange-400 transition cursor-pointer"
+        >
+          + Add Favorite Stop
+        </button>
+      </div>
+
+      <!-- Responsive 1-to-3 column grid of Favorite Stop cards -->
+      <div id="stopsGrid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"></div>
+    </section>
+
+    <!-- Empty Filter Fallback Banner -->
+    <div id="emptyFilterState" class="hidden text-center py-12 px-4 rounded-xl bg-[#131a26] border border-dashed border-[#243044]">
+      <p class="text-base font-bold text-white">No groups or stops match the selected filter</p>
+      <p class="text-xs text-slate-400 mt-1">Reset the filter or add a new route group or stop.</p>
+      <button type="button" onclick="setActiveFilter('all')" class="mt-4 px-3.5 py-2 rounded-lg bg-[#f97316] hover:bg-orange-400 text-xs font-extrabold text-slate-950 transition cursor-pointer">
+        Show All
+      </button>
+    </div>
+
+    <!-- ===================================================================== -->
+    <!-- SECTION 3: NEARBY STOPS — ALL LINES (GPS DISCOVERY DIRECTORY)         -->
+    <!-- ===================================================================== -->
+    <section id="nearbySection" class="pt-2 border-t border-[#243044] space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <h2 class="truncate text-sm sm:text-base font-extrabold uppercase tracking-wider text-white">
+              📍 Nearby Stops — All Lines
+            </h2>
+            <span class="shrink-0 px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[10px] font-bold uppercase">
+              Full Stop Directory
+            </span>
+          </div>
+          <p id="nearbyStatusSub" class="text-xs text-slate-400 mt-0.5 truncate">
+            Shows every transit line serving stops within 450m. Promote individual lines to Favorites or Route Groups.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          id="scanGpsBtn"
+          onclick="scanNearbyStopsGPS()"
+          class="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-extrabold transition cursor-pointer"
+        >
+          <span>📡 Scan GPS</span>
+        </button>
+      </div>
+
+      <!-- Responsive grid of Nearby Stop cards displaying ALL lines -->
+      <div id="nearbyStopsGrid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5"></div>
+    </section>
+  </main>
+
+  <footer class="border-t border-[#243044]/70 py-4 px-4 text-center text-[11px] text-slate-500">
+    Milan Inbound Transit Board &bull; ATM GiroMilano &amp; Trenord Passante &bull; Stored locally in browser
+  </footer>
+
+  <!-- =========================================================================
+    MODAL 1: CREATE / EDIT MULTI-STOP ROUTE GROUP
+    =========================================================================
+    Allows users to bundle multiple Stop + Line options (e.g., one line from a
+    stop + another line from a nearby stop) into one unified,
+    chronologically sorted card such as "Ways to Centrale".
+  ========================================================================= -->
+  <div id="groupModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto">
+    <div class="bg-[#131a26] border border-[#243044] rounded-xl max-w-2xl w-full shadow-2xl overflow-hidden my-auto">
+      <div class="px-4 sm:px-5 py-3.5 border-b border-[#243044] flex items-center justify-between gap-2">
+        <h2 id="groupModalTitle" class="text-base font-bold text-white truncate">Create Route Group</h2>
+        <button type="button" onclick="closeGroupModal()" class="shrink-0 p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer">
+          ✕
+        </button>
+      </div>
+
+      <form id="groupForm" onsubmit="saveGroupForm(event)" class="p-4 sm:p-5 space-y-4">
+        <input type="hidden" id="editGroupId" />
+
+        <!-- Group Title Input -->
+        <div>
+          <label for="groupNameInput" class="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+            Group Name *
+          </label>
+          <input
+            type="text"
+            id="groupNameInput"
+            required
+            placeholder="e.g., Ways to Centrale, Morning Office, Navigli Evening"
+            class="w-full px-3 py-2 rounded-lg bg-[#0b0f17] border border-[#243044] text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+          />
+        </div>
+
+        <!-- Dynamic List of Stop + Line Option Rows ("Legs") -->
+        <div class="space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Combined Stop + Line Options (Legs)
+            </span>
+            <button
+              type="button"
+              onclick="addGroupLegRow()"
+              class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-xs font-bold transition cursor-pointer"
+            >
+              <span>+ Add Stop/Line Leg</span>
+            </button>
+          </div>
+
+          <div id="groupLegsContainer" class="space-y-3 max-h-[55vh] overflow-y-auto pr-1"></div>
+        </div>
+
+        <div class="pt-3 border-t border-[#243044] flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onclick="closeGroupModal()"
+            class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 transition cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            id="saveGroupBtn"
+            class="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold transition cursor-pointer"
+          >
+            Save Group
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- =========================================================================
+    MODAL 2: ADD / EDIT FAVORITE STOP
+    =========================================================================
+    - ATM Stop Code (`Codice Fermata`) is optional; if left blank, saving
+      automatically queries GiroMilano / the built-in Milan dictionary to
+      attach the 5-digit pole code.
+    - Only the comma-separated line numbers entered in `#stopLinesInput` are
+      displayed on the resulting Favorite Stop card.
+  ========================================================================= -->
+  <div id="stopModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto">
+    <div class="bg-[#131a26] border border-[#243044] rounded-xl max-w-lg w-full shadow-2xl overflow-hidden my-auto">
+      <div class="px-4 sm:px-5 py-3.5 border-b border-[#243044] flex items-center justify-between gap-2">
+        <h2 id="stopModalTitle" class="text-base font-bold text-white truncate">Add Favorite Stop</h2>
+        <button type="button" onclick="closeStopModal()" class="shrink-0 p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer">
+          ✕
+        </button>
+      </div>
+
+      <form id="stopForm" onsubmit="saveStopForm(event)" class="p-4 sm:p-5 space-y-3.5">
+        <input type="hidden" id="editStopId" />
+
+        <!-- Optional Custom Nickname -->
+        <div>
+          <label for="stopNicknameInput" class="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+            Nickname <span class="text-slate-500 font-normal normal-case">(optional)</span>
+          </label>
+          <input
+            type="text"
+            id="stopNicknameInput"
+            placeholder="e.g., Home Tram, Office Passante"
+            class="w-full px-3 py-2 rounded-lg bg-[#0b0f17] border border-[#243044] text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#f97316]"
+          />
+        </div>
+
+        <!-- Official Stop Name + Manual Stop Code Lookup Trigger -->
+        <div>
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <label for="stopNameInput" class="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Official Stop Name *
+            </label>
+            <button
+              type="button"
+              id="findStopCodeBtn"
+              onclick="lookupStopModalCode()"
+              class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[11px] font-semibold transition cursor-pointer"
+            >
+              <span>🔍 Find Code</span>
+            </button>
+          </div>
+          <input
+            type="text"
+            id="stopNameInput"
+            required
+            placeholder="e.g., Cordusio M1, V.le Monte Nero / Via Spartaco"
+            class="w-full px-3 py-2 rounded-lg bg-[#0b0f17] border border-[#243044] text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#f97316]"
+          />
+        </div>
+
+        <!-- Disambiguation Picker for Inbound vs. Outbound Stop Poles -->
+        <div id="stopLookupBox" class="hidden rounded-lg bg-[#0b0f17] border border-[#243044] p-2.5 space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-bold uppercase tracking-wider text-amber-400">Pick a place, then line and direction</span>
+            <button type="button" onclick="document.getElementById('stopLookupBox').classList.add('hidden')" class="text-xs text-slate-400 hover:text-white cursor-pointer">✕</button>
+          </div>
+          <div id="stopLookupList" class="max-h-72 overflow-y-auto space-y-1"></div>
+        </div>
+
+        <!-- Primary Transit Mode & Optional 5-Digit ATM Stop Code -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="stopModeInput" class="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+              Primary Mode *
+            </label>
+            <select
+              id="stopModeInput"
+              class="w-full px-3 py-2 rounded-lg bg-[#0b0f17] border border-[#243044] text-sm text-white focus:outline-none focus:border-[#f97316]"
+            >
+              <option value="tram">🚊 Tram (ATM)</option>
+              <option value="train">🚆 Train / Passante (S-Line)</option>
+              <option value="metro">Ⓜ️ Metro (M1–M5)</option>
+              <option value="bus">🚌 Bus / Filobus (ATM)</option>
+            </select>
+          </div>
+
+          <div>
+            <label for="stopCodeInput" class="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+              ATM Stop Code <span class="text-slate-500 font-normal normal-case">(auto if blank)</span>
+            </label>
+            <input
+              type="text"
+              id="stopCodeInput"
+              maxlength="6"
+              placeholder="5-digit code"
+              class="w-full px-3 py-2 rounded-lg bg-[#0b0f17] border border-[#243044] font-mono text-sm text-amber-400 placeholder-slate-500 focus:outline-none focus:border-[#f97316]"
+            />
+          </div>
+        </div>
+
+        <!-- Strictly Filtered Line Numbers -->
+        <div>
+          <label for="stopLinesInput" class="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+            Selected Lines to Show * <span class="text-slate-500 font-normal normal-case">(comma-separated)</span>
+          </label>
+          <input
+            type="text"
+            id="stopLinesInput"
+            required
+            placeholder="e.g., 9, 19"
+            class="w-full px-3 py-2 rounded-lg bg-[#0b0f17] border border-[#243044] text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#f97316]"
+          />
+          <p class="text-[11px] text-slate-400 mt-1">
+            Only these specific line numbers will appear on this stop card.
+          </p>
+        </div>
+
+        <div class="pt-3 border-t border-[#243044] flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onclick="closeStopModal()"
+            class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 transition cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            id="saveStopBtn"
+            class="px-4 py-2 rounded-lg bg-[#f97316] hover:bg-orange-400 text-slate-950 text-xs font-extrabold transition cursor-pointer"
+          >
+            Save Stop
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- =========================================================================
+    MODAL 3: PROMOTE NEARBY LINE TO EXISTING OR NEW ROUTE GROUP
+    =========================================================================
+    Triggered when clicking "+Grp" on any line chip inside the "Nearby Stops —
+    All Lines" section.
+  ========================================================================= -->
+  <div id="promoteGroupModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4">
+    <div class="bg-[#131a26] border border-[#243044] rounded-xl max-w-md w-full shadow-2xl overflow-hidden">
+      <div class="px-4 py-3 border-b border-[#243044] flex items-center justify-between gap-2">
+        <h3 class="text-sm font-bold text-white truncate">Add Option to Route Group</h3>
+        <button type="button" onclick="closePromoteGroupModal()" class="text-slate-400 hover:text-white cursor-pointer">✕</button>
+      </div>
+      <div class="p-4 space-y-3">
+        <p id="promoteSummary" class="text-xs text-slate-300 bg-[#0b0f17] border border-[#243044] rounded-lg p-2.5"></p>
+        <div>
+          <label for="promoteGroupSelect" class="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+            Choose Target Group
+          </label>
+          <select id="promoteGroupSelect" class="w-full px-3 py-2 rounded-lg bg-[#0b0f17] border border-[#243044] text-sm text-white focus:outline-none focus:border-emerald-400"></select>
+        </div>
+        <div id="promoteNewGroupWrap" class="hidden">
+          <label for="promoteNewGroupName" class="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+            New Group Name
+          </label>
+          <input type="text" id="promoteNewGroupName" placeholder="e.g., Ways to Duomo" class="w-full px-3 py-2 rounded-lg bg-[#0b0f17] border border-[#243044] text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400" />
+        </div>
+        <div class="pt-2 flex justify-end gap-2">
+          <button type="button" onclick="closePromoteGroupModal()" class="px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-semibold text-slate-300 cursor-pointer">Cancel</button>
+          <button type="button" onclick="confirmPromoteToGroup()" class="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold cursor-pointer">Add to Group</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================================
+    APPLICATION JAVASCRIPT — ORGANIZED INTO 6 MODULES
+    =========================================================================
+    Module 1: Configuration, Constants & Default Milan Data
+    Module 2: Application State & `localStorage` Persistence
+    Module 3: ATM GiroMilano Telemetry & Deterministic Schedule Engine
+    Module 4: GPS Geolocation & OpenStreetMap Overpass Discovery
+    Module 5: Rendering Engine (Route Groups, Favorite Stops, Nearby Stops)
+    Module 6: User Interactions, Inline Line Controls & Modal Controllers
+  ========================================================================= -->
+  <script>
+    // =========================================================================
+    // MODULE 1: CONFIGURATION, CONSTANTS & DEFAULT MILAN DATA
+    // =========================================================================
+
+    /** Keys used to persist user configuration in browser `localStorage` */
+    const STORAGE_KEYS = {
+      GROUPS: 'milan_board_groups_v4',
+      STOPS: 'milan_board_stops_v4',
+      PROXY: 'milan_board_proxy_v4',
+      FILTERS_OPEN: 'milan_board_filters_open_v4'
+    };
+
+    /** Visual icons and labels for each Milan transit mode */
+    const MODE_META = {
+      tram:  { icon: '🚊', label: 'Tram (ATM)' },
+      train: { icon: '🚆', label: 'Train / Passante' },
+      metro: { icon: 'Ⓜ️', label: 'Metro (M1–M5)' },
+      bus:   { icon: '🚌', label: 'Bus / Filobus' }
+    };
+
+    /**
+     * DATA POLICY: this app ships with NO placeholder data.
+     * Every stop, stop code, line and departure shown must come from the user
+     * or from a real data source. Nothing is simulated or guessed.
+     */
+    const DEFAULT_GROUPS = [];
+    const DEFAULT_STOPS = [];
+    const MILAN_KNOWN_STOPS = [];
+    const INITIAL_NEARBY_STOPS = [];
+
+    /**
+     * Official stop list: Comune di Milano open data, "ATM - Fermate linee di
+     * superficie urbane" (CC BY 4.0). One row per stop pole (per direction).
+     * Loaded from `stops.txt` (tab-separated) next to this page: id, name, lines, lat, lon.
+     */
+    let STOP_INDEX = [];
+    let stopIndexStatus = 'loading';
+    let stopIndexPromise = null;
+    // ATM route directions (directions.json): { line: { mode, dirs: { "0"|"1": { dest, stops: [codes] } } } }
+    // TransportMode from ATM: 1 = tram, 3 = bus.
+    let DIRECTIONS = {};
+    let POLE_OPTIONS = {}; // code -> [{ line, mode, dest, both }]
+    let pendingStopDestinations = {}; // line -> destination, for the stop being edited
+
+    function loadStopIndex() {
+      if (!stopIndexPromise) stopIndexPromise = loadStopIndexInner();
+      return stopIndexPromise;
+    }
+
+    async function loadDirections() {
+      try {
+        const res = await fetch('directions.json');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        DIRECTIONS = await res.json();
+      } catch (e) {
+        DIRECTIONS = {};
+      }
+    }
+
+    function buildPoleOptions() {
+      POLE_OPTIONS = {};
+      STOP_INDEX.forEach((entry) => {
+        POLE_OPTIONS[entry.code] = entry.lines.map((line) => {
+          const info = DIRECTIONS[line];
+          const mode = info?.mode === 1 ? 'tram' : info?.mode === 3 ? 'bus' : null;
+          const hits = info ? Object.values(info.dirs).filter((d) => d.stops.includes(entry.code)) : [];
+          return {
+            line,
+            mode,
+            dest: hits.length === 1 ? hits[0].dest : null,
+            both: hits.length > 1
+          };
+        });
+      });
+    }
+
+    async function loadStopIndexInner() {
+      const dirPromise = loadDirections();
+      try {
+        const res = await fetch('stops.txt');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const text = await res.text();
+        STOP_INDEX = text
+          .split(/\r?\n/)
+          .slice(1)
+          .filter(Boolean)
+          .map((row) => {
+            const [id, name, lines, lat, lon] = row.split('\t');
+            return {
+              code: id,
+              name,
+              lines: (lines || '').split(',').map((l) => l.trim()).filter(Boolean),
+              lat: parseFloat(lat),
+              lon: parseFloat(lon),
+              search: normalizeSearchText(`${name} ${id}`)
+            };
+          });
+        await dirPromise;
+        buildPoleOptions();
+        stopIndexStatus = 'ready';
+      } catch (e) {
+        stopIndexStatus = 'error';
+      }
+    }
+
+    /** Lowercases, strips accents and punctuation, and expands common abbreviations */
+    function normalizeSearchText(str) {
+      return String(str || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\bv\.\s*le\b/g, 'viale')
+        .replace(/\bp\.\s*za\b/g, 'piazza')
+        .replace(/\bp\.\s*le\b/g, 'piazzale')
+        .replace(/\bc\.\s*so\b/g, 'corso')
+        .replace(/\bl\.\s*go\b/g, 'largo')
+        .replace(/\bm\.\s*te\b/g, 'monte')
+        .replace(/\bstz\b/g, 'stazione')
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+    }
+
+
+    // =========================================================================
+    // MODULE 2: APPLICATION STATE & `localStorage` PERSISTENCE
+    // =========================================================================
+
+    let routeGroups = [];                          // User's multi-stop Route Groups
+    let favoriteStops = [];                        // User's individually tracked stops
+    let corsProxyUrl = '';                         // Optional CORS proxy prefix URL
+    let filtersDrawerOpen = false;                 // Collapsible header drawer visibility
+    let activeFilter = 'all';                      // Current filter pill key
+    let refreshSecondsLeft = 30;                   // 30s auto-sync countdown
+    let nearbyStops = [...INITIAL_NEARBY_STOPS];   // Current Nearby Stops list
+    let liveCodeCache = {};                        // Cache of live ATM responses keyed by stop code
+    let pendingPromotePayload = null;              // Temp payload when promoting a Nearby line to a Group
+
+    /**
+     * Bootstraps the application once the DOM is ready:
+     * 1. Loads saved groups, stops, proxy URL, and drawer state from `localStorage`.
+     * 2. Starts the 1-second Milan CET clock and 30-second telemetry countdown.
+     * 3. Renders initial Nearby Stops and triggers the first telemetry sync.
+     */
+    window.addEventListener('DOMContentLoaded', () => {
+      loadState();
+      loadStopIndex();
+      applyDrawerState();
+      updateMilanClock();
+      setInterval(updateMilanClock, 1000);
+      setInterval(handleCountdownTick, 1000);
+      renderNearbyStopsGrid();
+      refreshAllTelemetry();
+    });
+
+    /** Safely reads persisted state from `localStorage`, falling back to defaults */
+    function loadState() {
+      try {
+        const rawGroups = localStorage.getItem(STORAGE_KEYS.GROUPS);
+        routeGroups = rawGroups ? JSON.parse(rawGroups) : [...DEFAULT_GROUPS];
+        if (!Array.isArray(routeGroups)) routeGroups = [...DEFAULT_GROUPS];
+      } catch (e) {
+        routeGroups = [...DEFAULT_GROUPS];
+      }
+
+      try {
+        const rawStops = localStorage.getItem(STORAGE_KEYS.STOPS);
+        favoriteStops = rawStops ? JSON.parse(rawStops) : [...DEFAULT_STOPS];
+        if (!Array.isArray(favoriteStops)) favoriteStops = [...DEFAULT_STOPS];
+      } catch (e) {
+        favoriteStops = [...DEFAULT_STOPS];
+      }
+
+      try {
+        corsProxyUrl = localStorage.getItem(STORAGE_KEYS.PROXY) || '';
+        filtersDrawerOpen = localStorage.getItem(STORAGE_KEYS.FILTERS_OPEN) === 'true';
+      } catch (e) {
+        corsProxyUrl = '';
+        filtersDrawerOpen = false;
+      }
+
+      const proxyInput = document.getElementById('drawerProxyInput');
+      if (proxyInput) proxyInput.value = corsProxyUrl;
+      updateProxyDotIndicator();
+    }
+
+    /** Persists `routeGroups` to `localStorage` */
+    function saveGroupsState() {
+      try {
+        localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(routeGroups));
+      } catch (e) {}
+    }
+
+    /** Persists `favoriteStops` to `localStorage` */
+    function saveStopsState() {
+      try {
+        localStorage.setItem(STORAGE_KEYS.STOPS, JSON.stringify(favoriteStops));
+      } catch (e) {}
+    }
+
+
+    // =========================================================================
+    // MODULE 3: ATM GIROMILANO TELEMETRY & DETERMINISTIC SCHEDULE ENGINE
+    // =========================================================================
+
+    /**
+     * Wraps a `giromilano.atm.it` endpoint URL with the user's configured CORS
+     * proxy prefix (supports both query-param proxies like `?url=` and path proxies).
+     */
+    function buildProxiedUrl(targetUrl) {
+      if (!corsProxyUrl) return targetUrl;
+      const prefix = corsProxyUrl.trim();
+      if (prefix.endsWith('=') || prefix.endsWith('?url=') || prefix.endsWith('&url=')) {
+        return `${prefix}${encodeURIComponent(targetUrl)}`;
+      }
+      return prefix.endsWith('/') ? `${prefix}${targetUrl}` : `${prefix}/${targetUrl}`;
+    }
+
+    /**
+     * Refreshes arrival data across all Route Groups and Favorite Stops:
+     * - Collects every unique 5-digit ATM `CustomerCode` across both lists.
+     * - If a CORS proxy is configured, fetches live JSON from GiroMilano's
+     *   `/proxy.tpportal/api/tpPortal/tpl/stops/{code}/lines` endpoint in parallel.
+     * - Any stop without a code (or if the proxy is unreachable) automatically
+     *   falls back to the deterministic Milan timetable engine.
+     */
+    async function refreshAllTelemetry(showFeedback = false) {
+      const uniqueCodes = new Set();
+
+      routeGroups.forEach((group) => {
+        (group.legs || []).forEach((leg) => {
+          if ((leg.stopCode || '').trim()) uniqueCodes.add(leg.stopCode.trim());
+        });
+      });
+
+      favoriteStops.forEach((stop) => {
+        if ((stop.code || '').trim()) uniqueCodes.add(stop.code.trim());
+      });
+
+      let liveStopsCount = 0;
+
+      if (corsProxyUrl && uniqueCodes.size > 0) {
+        await Promise.all(
+          Array.from(uniqueCodes).map(async (code) => {
+            try {
+              // Verified 2026-11-28: /linesummary returns live WaitMessage per line (/lines is 404)
+              const target = `https://giromilano.atm.it/proxy.tpportal/api/tpPortal/tpl/stops/${encodeURIComponent(code)}/linesummary`;
+              const controller = new AbortController();
+              const timer = setTimeout(() => controller.abort(), 5000);
+
+              const res = await fetch(buildProxiedUrl(target), {
+                headers: { Accept: 'application/json' },
+                signal: controller.signal
+              });
+              clearTimeout(timer);
+
+              if (res.ok) {
+                const payload = await res.json();
+                const parsedMap = parseGiroMilanoStopLines(payload);
+                if (Object.keys(parsedMap).length > 0) {
+                  liveCodeCache[code] = { status: 'live', linesMap: parsedMap };
+                  liveStopsCount += 1;
+                  return;
+                }
+              }
+            } catch (err) {
+              // Network/CORS failure for this stop code; fall back to timetable
+            }
+            delete liveCodeCache[code];
+          })
+        );
+      } else {
+        liveCodeCache = {};
+      }
+
+      updateFeedStatusBadge(liveStopsCount, uniqueCodes.size);
+      renderBoard();
+
+      if (showFeedback) {
+        showToast(
+          liveStopsCount > 0
+            ? `Synced ${liveStopsCount} stop code(s) with live ATM telemetry.`
+            : 'Refreshed. No live data yet.',
+          liveStopsCount > 0 ? 'success' : 'info'
+        );
+      }
+    }
+
+    /**
+     * Parses ATM GiroMilano's JSON payload for a stop pole into a lookup map:
+     * `{ [UPPERCASE_LINE_CODE]: { waitMinutes: number, destination: string } }`
+     */
+    function parseGiroMilanoStopLines(payload) {
+      const rawLines = Array.isArray(payload) ? payload : payload?.Lines || payload?.lines || [];
+      const map = {};
+      if (!Array.isArray(rawLines)) return map;
+
+      rawLines.forEach((item) => {
+        const lineCode = String(item?.Line?.LineCode || item?.LineCode || item?.lineCode || '').trim().toUpperCase();
+        if (!lineCode) return;
+
+        // GiroMilano returns `WaitMessage` such as "5 min", "In arrivo", or "12"
+        const waitRaw = String(item?.WaitMessage || item?.WaitingTime || item?.waitTime || '');
+        // Unreadable wait times stay null (shown as "—"); never guessed.
+        let waitMinutes = null;
+        const match = waitRaw.match(/(\d+)/);
+        if (match) {
+          waitMinutes = parseInt(match[1], 10);
+        } else if (/arrivo|arriving/i.test(waitRaw)) {
+          waitMinutes = 0;
+        }
+
+        // `Direction` is a 0/1 flag, not a place; LineDescription names both termini
+        const destination = String(item?.Line?.LineDescription || '').trim();
+        if (!map[lineCode] || waitSortKey(waitMinutes) < waitSortKey(map[lineCode].waitMinutes)) {
+          map[lineCode] = { waitMinutes, destination };
+        }
+      });
+
+      return map;
+    }
+
+    /**
+     * Returns the next arrival object `{ line, mode, destination, waitMinutes, isLive }`
+     * for a specific `(stopName, stopCode, lineCode)` tuple. Uses live GiroMilano
+     * data when cached; otherwise returns `waitMinutes: null` (no data).
+     */
+    function getDepartureForStopAndLine(stopName, stopCode, mode, lineCode, customDestination = '') {
+      const cleanLine = String(lineCode || '').trim();
+      const upperLine = cleanLine.toUpperCase();
+      const cleanCode = String(stopCode || '').trim();
+
+      // 1. Live telemetry hit
+      if (cleanCode && liveCodeCache[cleanCode]?.linesMap?.[upperLine]) {
+        const liveEntry = liveCodeCache[cleanCode].linesMap[upperLine];
+        return {
+          line: cleanLine,
+          mode: inferLineMode(cleanLine, mode),
+          destination: customDestination || liveEntry.destination || `Inbound • ${stopName}`,
+          waitMinutes: liveEntry.waitMinutes,
+          isLive: true
+        };
+      }
+
+      // 2. No live data: show the line with no time ("—"). Nothing is simulated.
+      return {
+        line: cleanLine,
+        mode: inferLineMode(cleanLine, mode),
+        destination: customDestination || '',
+        waitMinutes: null,
+        isLive: false
+      };
+    }
+
+    /**
+     * Searches the official Comune di Milano stop list (stops.txt) by name,
+     * street, stop code or line number.
+     */
+    async function queryStopCodeByName(query) {
+      const qLower = query.toLowerCase();
+      const results = [];
+      const seen = new Set();
+
+      // 2. Official Comune di Milano stop list. Every word typed must match
+      //    the stop's description or code; a word that is a line number
+      //    (e.g. "19") must be one of the stop's lines.
+      await loadStopIndex();
+      const tokens = normalizeSearchText(query).split(' ').filter(Boolean);
+      if (tokens.length > 0) {
+        STOP_INDEX.forEach((entry) => {
+          if (seen.has(entry.code)) return;
+          const hit = tokens.every((tok) =>
+            /^\d+$/.test(tok)
+              ? entry.lines.includes(tok) || entry.code === tok
+              : entry.search.includes(tok) || entry.lines.some((l) => l.toLowerCase() === tok)
+          );
+          if (hit) {
+            seen.add(entry.code);
+            results.push({
+              name: entry.name,
+              code: entry.code,
+              lines: entry.lines,
+              lat: entry.lat,
+              lon: entry.lon,
+              direction: `Lines ${entry.lines.join(', ')}`
+            });
+          }
+        });
+      }
+
+      return results.slice(0, 120);
+    }
+
+
+    // =========================================================================
+    // MODULE 4: GPS GEOLOCATION & OPENSTREETMAP OVERPASS DISCOVERY
+    // =========================================================================
+
+    /**
+     * Scans for transit stops within 450m of the user's current GPS position.
+     * If `navigator.geolocation` is denied or blocked, the scan stops and says so.
+     */
+    async function scanNearbyStopsGPS() {
+      const btn = document.getElementById('scanGpsBtn');
+      const sub = document.getElementById('nearbyStatusSub');
+      const prevHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = '<span>⏳ Scanning...</span>';
+
+      let coords;
+      try {
+        coords = await getBrowserCoordinatesWithTimeout(6000);
+      } catch (e) {
+        // No GPS = no nearby scan. We never substitute a fake location.
+        if (sub) sub.textContent = 'Location unavailable — allow location access and try again.';
+        showToast('Could not get your location.', 'error');
+        btn.disabled = false;
+        btn.innerHTML = prevHtml;
+        return;
+      }
+
+      try {
+        nearbyStops = await fetchNearbyStopsFromOverpass(coords.lat, coords.lon, 450);
+        renderNearbyStopsGrid();
+        if (sub) {
+          sub.textContent = `${nearbyStops.length} stops within 450m of your location (${coords.lat.toFixed(4)}, ${coords.lon.toFixed(4)}).`;
+        }
+        showToast(`Found ${nearbyStops.length} nearby stops.`, 'info');
+      } catch (err) {
+        showToast('Could not fetch nearby stops right now.', 'error');
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = prevHtml;
+      }
+    }
+
+    /** Wraps `navigator.geolocation.getCurrentPosition` in a Promise with timeout */
+    function getBrowserCoordinatesWithTimeout(timeoutMs) {
+      return new Promise((resolve, reject) => {
+        if (!navigator.geolocation) {
+          reject(new Error('Geolocation unsupported'));
+          return;
+        }
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            reject(new Error('Geolocation timeout'));
+          }
+        }, timeoutMs);
+
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              resolve({ lat: pos.coords.latitude, lon: pos.coords.longitude });
+            }
+          },
+          (err) => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              reject(err);
+            }
+          },
+          { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 30000 }
+        );
+      });
+    }
+
+    /**
+     * Queries the CORS-enabled OpenStreetMap Overpass API for bus, tram, metro,
+     * and railway stops within `radiusMeters` of `(lat, lon)` and sorts them by
+     * walking distance.
+     */
+    async function fetchNearbyStopsFromOverpass(lat, lon, radiusMeters) {
+      const results = [];
+      const seen = new Set();
+
+      const query = `[out:json][timeout:6];(node(around:${radiusMeters},${lat},${lon})["highway"="bus_stop"];node(around:${radiusMeters},${lat},${lon})["railway"~"tram_stop|station|halt|subway_entrance"];);out body 25;`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6500);
+
+      const res = await fetch('https://overpass-api.de/api/interpreter', {
+        method: 'POST',
+        body: `data=${encodeURIComponent(query)}`,
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+
+      if (!res.ok) throw new Error('Overpass HTTP error');
+      const json = await res.json();
+
+      (json.elements || []).forEach((el) => {
+        const tags = el.tags || {};
+        const name = tags.name || tags['name:it'] || 'Milan Transit Stop';
+        let code = (tags.ref || tags['ref:atm'] || '').trim();
+        let lines = (tags.route_ref || '')
+          .split(/[;,]/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+        let mode = 'bus';
+        if (tags.railway === 'subway_entrance') mode = 'metro';
+        else if (tags.railway === 'station' || tags.railway === 'halt') mode = 'train';
+        else if (tags.railway === 'tram_stop') mode = 'tram';
+
+        // Enrich with known Milan dictionary data if OSM tags omit `route_ref` or `ref`
+        const knownMatch = MILAN_KNOWN_STOPS.find(
+          (m) => m.name.toLowerCase().includes(name.toLowerCase()) || name.toLowerCase().includes(m.name.toLowerCase())
+        );
+        if (knownMatch) {
+          if (!code) code = knownMatch.code;
+          if (lines.length === 0) lines = [...knownMatch.lines];
+        }
+
+        const distanceMeters = Math.round(haversineMeters(lat, lon, el.lat, el.lon));
+        const key = `${name.toLowerCase()}|${code}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          results.push({
+            name,
+            code,
+            mode,
+            distanceMeters,
+            lines,
+            destination: knownMatch?.direction || ''
+          });
+        }
+      });
+
+      return results.sort((a, b) => a.distanceMeters - b.distanceMeters).slice(0, 9);
+    }
+
+    /** Computes great-circle distance in meters between two `(lat, lon)` pairs */
+    function haversineMeters(lat1, lon1, lat2, lon2) {
+      const R = 6371000;
+      const toRad = (deg) => (deg * Math.PI) / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+
+    // =========================================================================
+    // MODULE 5: RENDERING ENGINE (CLOCK, ROUTE GROUPS, FAVORITES & NEARBY)
+    // =========================================================================
+
+    /** Updates the top bar's live Milan time (`Europe/Rome`) */
+    function updateMilanClock() {
+      const el = document.getElementById('milanClock');
+      if (!el) return;
+      try {
+        el.textContent = new Intl.DateTimeFormat('it-IT', {
+          timeZone: 'Europe/Rome',
+          hour: '2-digit',
+          minute: '2-digit'
+        }).format(new Date());
+      } catch (e) {
+        const d = new Date();
+        el.textContent = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      }
+    }
+
+    /** Ticks the 30-second refresh badge and triggers telemetry sync at 0s */
+    function handleCountdownTick() {
+      refreshSecondsLeft -= 1;
+      if (refreshSecondsLeft <= 0) {
+        refreshSecondsLeft = 30;
+        refreshAllTelemetry();
+      }
+      const el = document.getElementById('refreshCountdown');
+      if (el) el.textContent = `${refreshSecondsLeft}s`;
+    }
+
+    /** Updates the "Live ATM" vs. "Schedule" pill inside the collapsible drawer */
+    function updateFeedStatusBadge(liveCount, totalCodes) {
+      const badge = document.getElementById('feedModeBadge');
+      const dot = document.getElementById('feedModeDot');
+      const text = document.getElementById('feedModeText');
+      if (!badge || !dot || !text) return;
+
+      if (liveCount > 0) {
+        badge.className = 'shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400';
+        text.textContent = `Live ATM (${liveCount}/${totalCodes})`;
+      } else {
+        badge.className = 'shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[11px] font-semibold';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400';
+        text.textContent = 'No live data';
+      }
+    }
+
+    /** Coordinates rendering of both Route Groups and Favorite Stops sections */
+    function renderBoard() {
+      const groupsSection = document.getElementById('groupsSection');
+      const stopsSection = document.getElementById('stopsSection');
+      const emptyFilterState = document.getElementById('emptyFilterState');
+
+      const showGroupsSection = activeFilter !== 'stops';
+      const showStopsSection = activeFilter !== 'groups';
+
+      const visibleGroups = showGroupsSection ? renderGroupsGrid() : 0;
+      const visibleStops = showStopsSection ? renderStopsGrid() : 0;
+
+      groupsSection.classList.toggle(
+        'hidden',
+        !showGroupsSection || (activeFilter !== 'all' && activeFilter !== 'groups' && visibleGroups === 0)
+      );
+      stopsSection.classList.toggle(
+        'hidden',
+        !showStopsSection || (activeFilter !== 'all' && activeFilter !== 'stops' && visibleStops === 0)
+      );
+
+      const nothingShown = visibleGroups === 0 && visibleStops === 0 && activeFilter !== 'all';
+      emptyFilterState.classList.toggle('hidden', !nothingShown);
+    }
+
+    /**
+     * Renders Multi-Stop Route Groups (Section 1).
+     * Each card merges departures from multiple distinct stops and lines and
+     * sorts them chronologically so the soonest option always appears at top.
+     */
+    function renderGroupsGrid() {
+      const grid = document.getElementById('groupsGrid');
+      const badge = document.getElementById('groupsCountBadge');
+      if (!grid || !badge) return 0;
+
+      const filteredGroups = routeGroups.filter((group) => {
+        if (activeFilter === 'all' || activeFilter === 'groups') return true;
+        return (group.legs || []).some((leg) => inferLineMode(leg.line, leg.mode) === activeFilter);
+      });
+
+      badge.textContent = String(filteredGroups.length);
+
+      if (filteredGroups.length === 0) {
+        grid.innerHTML = `
+          <div class="col-span-full rounded-xl bg-[#131a26]/60 border border-dashed border-[#243044] p-5 text-center">
+            <p class="text-xs sm:text-sm font-semibold text-slate-300">No Route Groups configured for this filter.</p>
+            <button type="button" onclick="openGroupModal()" class="mt-2.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-xs font-bold cursor-pointer">
+              + Create Route Group
+            </button>
+          </div>
+        `;
+        return 0;
+      }
+
+      grid.innerHTML = filteredGroups
+        .map((group) => {
+          const matchingLegs = (group.legs || []).filter((leg) => {
+            if (activeFilter === 'all' || activeFilter === 'groups') return true;
+            return inferLineMode(leg.line, leg.mode) === activeFilter;
+          });
+
+          // Fetch wait times for every leg across different stops and sort earliest-first
+          const unifiedArrivals = matchingLegs
+            .map((leg) => {
+              const dep = getDepartureForStopAndLine(
+                leg.stopName,
+                leg.stopCode,
+                leg.mode,
+                leg.line,
+                leg.destination
+              );
+              return {
+                ...dep,
+                stopName: leg.stopName,
+                stopCode: (leg.stopCode || '').trim()
+              };
+            })
+            .sort((a, b) => waitSortKey(a.waitMinutes) - waitSortKey(b.waitMinutes));
+
+          const rowsHtml = unifiedArrivals
+            .map((item) => {
+              const badgeCls = getLineBadgeClasses(item.line, item.mode);
+              const waitLabel = formatWait(item.waitMinutes);
+              const ledColorClass =
+                item.waitMinutes === 0
+                  ? 'text-emerald-400 led-arriving'
+                  : item.waitMinutes === 1
+                  ? 'text-amber-400 led-arriving'
+                  : item.waitMinutes == null
+                  ? 'text-slate-500'
+                  : item.waitMinutes <= 5
+                  ? 'text-amber-300'
+                  : 'text-slate-200';
+
+              const stopCodeChip = item.stopCode
+                ? `<span class="shrink-0 font-mono text-[10px] text-amber-300/90 bg-slate-800 px-1 rounded">#${escapeHtml(item.stopCode)}</span>`
+                : '';
+
+              return `
+                <div class="flex items-center gap-2.5 py-2.5 border-b border-[#243044]/60 last:border-b-0">
+                  <span class="shrink-0 w-12 py-1 text-center font-mono text-xs font-extrabold rounded ${badgeCls}">
+                    ${escapeHtml(item.line)}
+                  </span>
+
+                  <div class="min-w-0 flex-1">
+                    <div class="truncate text-sm font-bold text-white leading-tight">
+                      ${escapeHtml(item.destination)}
+                    </div>
+                    <div class="flex items-center gap-1.5 mt-0.5 min-w-0">
+                      <span class="truncate text-[11px] text-slate-400">
+                        from <strong class="font-semibold text-slate-300">${escapeHtml(item.stopName)}</strong>
+                      </span>
+                      ${stopCodeChip}
+                    </div>
+                  </div>
+
+                  <div class="shrink-0 w-16 text-right font-mono text-xs sm:text-sm font-bold tabular-nums ${ledColorClass}">
+                    ${escapeHtml(waitLabel)}
+                  </div>
+                </div>
+              `;
+            })
+            .join('');
+
+          return `
+            <article class="bg-[#131a26] border border-emerald-500/30 rounded-xl p-4 flex flex-col justify-between shadow-lg shadow-black/25 min-w-0">
+              <div>
+                <div class="flex items-start justify-between gap-2 pb-3 border-b border-[#243044]">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span class="shrink-0 px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-extrabold uppercase tracking-wider">
+                        Group
+                      </span>
+                      <h3 class="truncate text-base font-extrabold text-white">
+                        ${escapeHtml(group.name)}
+                      </h3>
+                    </div>
+                    <p class="truncate text-xs text-slate-400 mt-1">
+                      ${matchingLegs.length} combined stop option${matchingLegs.length === 1 ? '' : 's'} &bull; Sorted by earliest arrival
+                    </p>
+                  </div>
+
+                  <div class="shrink-0 flex items-center gap-1">
+                    <button
+                      type="button"
+                      onclick="openGroupModal('${escapeHtml(group.id)}')"
+                      title="Edit Route Group"
+                      class="w-7 h-7 inline-flex items-center justify-center rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white text-xs transition cursor-pointer"
+                    >
+                      ✎
+                    </button>
+                    <button
+                      type="button"
+                      onclick="deleteGroup('${escapeHtml(group.id)}')"
+                      title="Delete Route Group"
+                      class="w-7 h-7 inline-flex items-center justify-center rounded-lg bg-slate-800/80 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 text-xs transition cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+
+                <div class="mt-1">
+                  ${rowsHtml || '<p class="py-4 text-xs text-slate-400">No legs in this group yet.</p>'}
+                </div>
+              </div>
+            </article>
+          `;
+        })
+        .join('');
+
+      return filteredGroups.length;
+    }
+
+    /**
+     * Renders Favorite Stops (Section 2).
+     * Strictly filters each stop's arrival rows to ONLY the specific line
+     * numbers stored in `stop.lines`, and renders an inline `+ Line` form.
+     */
+    function renderStopsGrid() {
+      const grid = document.getElementById('stopsGrid');
+      const badge = document.getElementById('stopsCountBadge');
+      if (!grid || !badge) return 0;
+
+      const filteredStops = favoriteStops.filter((stop) => {
+        if (activeFilter === 'all' || activeFilter === 'stops') return true;
+        if (stop.mode === activeFilter) return true;
+        return (stop.lines || []).some((line) => inferLineMode(line, stop.mode) === activeFilter);
+      });
+
+      badge.textContent = String(filteredStops.length);
+
+      if (filteredStops.length === 0) {
+        grid.innerHTML = `
+          <div class="col-span-full rounded-xl bg-[#131a26]/60 border border-dashed border-[#243044] p-5 text-center">
+            <p class="text-xs sm:text-sm font-semibold text-slate-300">No Favorite Stops match this filter.</p>
+            <button type="button" onclick="openStopModal()" class="mt-2.5 px-3 py-1.5 rounded-lg bg-[#f97316] hover:bg-orange-400 text-slate-950 text-xs font-extrabold cursor-pointer">
+              + Add Favorite Stop
+            </button>
+          </div>
+        `;
+        return 0;
+      }
+
+      grid.innerHTML = filteredStops
+        .map((stop) => {
+          const hasNickname = Boolean((stop.nickname || '').trim());
+          const primaryTitle = hasNickname ? stop.nickname.trim() : stop.name;
+          const secondaryName = hasNickname ? stop.name : `${getModeIcon(stop.mode)} Inbound Stop`;
+          const cleanCode = (stop.code || '').trim();
+
+          const codeChip = cleanCode
+            ? `<span class="shrink-0 px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 border border-slate-700 font-mono text-[10px] font-bold">#${escapeHtml(cleanCode)}</span>`
+            : `<span class="shrink-0 px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-400 border border-slate-700/80 text-[10px]">No stop code</span>`;
+
+          // Strict line filter: ONLY show lines the user explicitly added to this stop
+          const userSelectedLines = (stop.lines || [])
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .filter((l) => {
+              if (activeFilter === 'all' || activeFilter === 'stops') return true;
+              return inferLineMode(l, stop.mode) === activeFilter;
+            });
+
+          const departures = userSelectedLines
+            .map((lineCode) =>
+              getDepartureForStopAndLine(
+                stop.name,
+                cleanCode,
+                stop.mode,
+                lineCode,
+                stop.destinations?.[lineCode.toUpperCase()] ? `→ ${stop.destinations[lineCode.toUpperCase()]}` : ''
+              )
+            )
+            .sort((a, b) => waitSortKey(a.waitMinutes) - waitSortKey(b.waitMinutes));
+
+          const rowsHtml = departures
+            .map((dep) => {
+              const badgeCls = getLineBadgeClasses(dep.line, dep.mode);
+              const waitLabel = formatWait(dep.waitMinutes);
+              const ledColorClass =
+                dep.waitMinutes === 0
+                  ? 'text-emerald-400 led-arriving'
+                  : dep.waitMinutes === 1
+                  ? 'text-amber-400 led-arriving'
+                  : dep.waitMinutes == null
+                  ? 'text-slate-500'
+                  : dep.waitMinutes <= 5
+                  ? 'text-amber-300'
+                  : 'text-slate-200';
+
+              return `
+                <div class="flex items-center gap-2.5 py-2 border-b border-[#243044]/60 last:border-b-0">
+                  <span class="shrink-0 w-12 py-1 text-center font-mono text-xs font-extrabold rounded ${badgeCls}">
+                    ${escapeHtml(dep.line)}
+                  </span>
+
+                  <div class="min-w-0 flex-1">
+                    <div class="truncate text-sm font-semibold text-slate-100 leading-tight">
+                      ${escapeHtml(dep.destination)}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onclick="removeLineFromStop('${escapeHtml(stop.id)}', '${escapeHtml(dep.line)}')"
+                    title="Stop tracking line ${escapeHtml(dep.line)}"
+                    class="shrink-0 text-[10px] text-slate-500 hover:text-rose-400 px-1 transition cursor-pointer"
+                  >
+                    ✕
+                  </button>
+
+                  <div class="shrink-0 w-16 text-right font-mono text-xs sm:text-sm font-bold tabular-nums ${ledColorClass}">
+                    ${escapeHtml(waitLabel)}
+                  </div>
+                </div>
+              `;
+            })
+            .join('');
+
+          return `
+            <article class="bg-[#131a26] border border-[#243044] rounded-xl p-4 flex flex-col justify-between shadow-lg shadow-black/20 min-w-0">
+              <div>
+                <div class="flex items-start justify-between gap-2 pb-3 border-b border-[#243044]">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span class="shrink-0 text-sm">${getModeIcon(stop.mode)}</span>
+                      <h3 class="truncate text-base font-extrabold text-white leading-snug">
+                        ${escapeHtml(primaryTitle)}
+                      </h3>
+                    </div>
+                    <div class="flex items-center gap-1.5 mt-1 min-w-0">
+                      <p class="truncate text-xs text-slate-400">
+                        ${escapeHtml(secondaryName)}
+                      </p>
+                      ${codeChip}
+                    </div>
+                  </div>
+
+                  <div class="shrink-0 flex items-center gap-1">
+                    <button
+                      type="button"
+                      onclick="openStopModal('${escapeHtml(stop.id)}')"
+                      title="Edit Stop"
+                      class="w-7 h-7 inline-flex items-center justify-center rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white text-xs transition cursor-pointer"
+                    >
+                      ✎
+                    </button>
+                    <button
+                      type="button"
+                      onclick="deleteStop('${escapeHtml(stop.id)}')"
+                      title="Remove Stop"
+                      class="w-7 h-7 inline-flex items-center justify-center rounded-lg bg-slate-800/80 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 text-xs transition cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+
+                <div class="mt-1">
+                  ${rowsHtml || '<p class="py-3 text-xs text-slate-400">No selected lines on this stop.</p>'}
+                </div>
+              </div>
+
+              <!-- Compact Inline + Line Adder -->
+              <form onsubmit="quickAddLineToStop(event, '${escapeHtml(stop.id)}')" class="mt-3 pt-2.5 border-t border-[#243044]/70 flex items-center gap-1.5">
+                <input
+                  type="text"
+                  id="quickLineInput-${escapeHtml(stop.id)}"
+                  placeholder="Add line (e.g. 19, S5)"
+                  maxlength="8"
+                  class="min-w-0 flex-1 px-2.5 py-1 rounded-md bg-[#0b0f17] border border-[#243044] font-mono text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#f97316]"
+                />
+                <button
+                  type="submit"
+                  class="shrink-0 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-amber-300 border border-[#243044] text-xs font-bold transition cursor-pointer"
+                >
+                  + Line
+                </button>
+              </form>
+            </article>
+          `;
+        })
+        .join('');
+
+      return filteredStops.length;
+    }
+
+    /**
+     * Renders the dedicated "Nearby Stops — All Lines" directory (Section 3).
+     * Unlike Favorite Stops, every line serving each nearby stop is displayed,
+     * with `+Fav` and `+Grp` buttons to promote specific lines.
+     */
+    function renderNearbyStopsGrid() {
+      const grid = document.getElementById('nearbyStopsGrid');
+      if (!grid) return;
+
+      if (nearbyStops.length === 0) {
+        grid.innerHTML = `
+          <div class="col-span-full rounded-xl bg-[#131a26]/60 border border-dashed border-[#243044] p-5 text-center">
+            <p class="text-xs sm:text-sm font-semibold text-slate-300">No nearby stops loaded. Tap 📡 Scan GPS to look around you.</p>
+          </div>
+        `;
+        return;
+      }
+
+      grid.innerHTML = nearbyStops
+        .map((stop, stopIdx) => {
+          const codeChip = stop.code
+            ? `<span class="shrink-0 px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 border border-slate-700 font-mono text-[10px] font-bold">#${escapeHtml(stop.code)}</span>`
+            : '';
+
+          const distChip =
+            typeof stop.distanceMeters === 'number'
+              ? `<span class="shrink-0 px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 font-mono text-[10px] font-bold">${stop.distanceMeters}m</span>`
+              : '';
+
+          const allLinesHtml = (stop.lines || [])
+            .map((lineCode) => {
+              const mode = inferLineMode(lineCode, stop.mode);
+              const badgeCls = getLineBadgeClasses(lineCode, mode);
+              const dep = getDepartureForStopAndLine(stop.name, stop.code, mode, lineCode, stop.destination);
+              const waitText = dep.waitMinutes == null ? '—' : dep.waitMinutes === 0 ? 'In arrivo' : `${dep.waitMinutes}m`;
+
+              return `
+                <div class="inline-flex items-center gap-1.5 pl-1 pr-1.5 py-1 rounded-lg bg-[#0b0f17] border border-[#243044]">
+                  <span class="px-1.5 py-0.5 rounded font-mono text-[11px] font-extrabold ${badgeCls}">
+                    ${escapeHtml(lineCode)}
+                  </span>
+                  <span class="font-mono text-[11px] font-bold text-slate-300 tabular-nums">
+                    ${escapeHtml(waitText)}
+                  </span>
+                  <button
+                    type="button"
+                    onclick="promoteNearbyLineToFavorite(${stopIdx}, '${escapeHtml(lineCode)}')"
+                    title="Add line ${escapeHtml(lineCode)} at ${escapeHtml(stop.name)} to Favorites"
+                    class="px-1 py-0.5 rounded bg-orange-500/15 hover:bg-orange-500/30 text-orange-300 text-[10px] font-bold transition cursor-pointer"
+                  >
+                    +Fav
+                  </button>
+                  <button
+                    type="button"
+                    onclick="openPromoteGroupModal(${stopIdx}, '${escapeHtml(lineCode)}')"
+                    title="Add line ${escapeHtml(lineCode)} at ${escapeHtml(stop.name)} to a Route Group"
+                    class="px-1 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 text-[10px] font-bold transition cursor-pointer"
+                  >
+                    +Grp
+                  </button>
+                </div>
+              `;
+            })
+            .join('');
+
+          return `
+            <article class="bg-[#131a26] border border-[#243044] rounded-xl p-3.5 flex flex-col justify-between gap-2.5 min-w-0">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="shrink-0 text-sm">${getModeIcon(stop.mode)}</span>
+                    <h3 class="truncate text-sm font-bold text-white">${escapeHtml(stop.name)}</h3>
+                  </div>
+                  <div class="flex items-center gap-1.5 mt-1">
+                    ${distChip}
+                    ${codeChip}
+                    <span class="truncate text-[11px] text-slate-400">All ${(stop.lines || []).length} lines shown</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap gap-1.5">
+                ${allLinesHtml || '<span class="text-xs text-slate-500">No route numbers listed</span>'}
+              </div>
+            </article>
+          `;
+        })
+        .join('');
+    }
+
+
+    // =========================================================================
+    // MODULE 6: USER INTERACTIONS, INLINE LINE CONTROLS & MODAL CONTROLLERS
+    // =========================================================================
+
+    /** Resets the 30s countdown and triggers an immediate telemetry sync */
+    function manualRefresh() {
+      refreshSecondsLeft = 30;
+      const el = document.getElementById('refreshCountdown');
+      if (el) el.textContent = '30s';
+      refreshAllTelemetry(true);
+    }
+
+    /** Toggles the collapsible header filter/sync drawer and saves state */
+    function toggleHeaderDrawer() {
+      filtersDrawerOpen = !filtersDrawerOpen;
+      try {
+        localStorage.setItem(STORAGE_KEYS.FILTERS_OPEN, String(filtersDrawerOpen));
+      } catch (e) {}
+      applyDrawerState();
+    }
+
+    /** Applies open/closed visibility and chevron rotation to `#headerDrawer` */
+    function applyDrawerState() {
+      const drawer = document.getElementById('headerDrawer');
+      const chevron = document.getElementById('filtersChevron');
+      const btn = document.getElementById('filtersToggleBtn');
+      if (!drawer || !chevron || !btn) return;
+
+      if (filtersDrawerOpen) {
+        drawer.classList.remove('hidden');
+        chevron.style.transform = 'rotate(180deg)';
+        btn.setAttribute('aria-expanded', 'true');
+      } else {
+        drawer.classList.add('hidden');
+        chevron.style.transform = 'rotate(0deg)';
+        btn.setAttribute('aria-expanded', 'false');
+      }
+    }
+
+    /** Highlights the selected filter pill and re-renders the board */
+    function setActiveFilter(filterKey) {
+      activeFilter = filterKey;
+      document.querySelectorAll('.filter-pill').forEach((btn) => {
+        if (btn.dataset.filter === filterKey) {
+          btn.className = 'filter-pill px-2.5 py-1 rounded-md text-xs font-bold transition cursor-pointer bg-[#f97316] text-slate-950';
+        } else {
+          btn.className = 'filter-pill px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer bg-[#131a26] text-slate-300 hover:bg-slate-800 border border-[#243044]';
+        }
+      });
+      renderBoard();
+    }
+
+    /** Saves the optional CORS proxy URL from the drawer and re-syncs */
+    function saveDrawerProxySetting() {
+      const input = document.getElementById('drawerProxyInput');
+      corsProxyUrl = (input?.value || '').trim();
+      try {
+        if (corsProxyUrl) localStorage.setItem(STORAGE_KEYS.PROXY, corsProxyUrl);
+        else localStorage.removeItem(STORAGE_KEYS.PROXY);
+      } catch (e) {}
+      updateProxyDotIndicator();
+      refreshAllTelemetry(true);
+    }
+
+    /** Updates the status dot on the "Filters ▼" button */
+    function updateProxyDotIndicator() {
+      const dot = document.getElementById('proxyStatusDot');
+      if (!dot) return;
+      dot.className = corsProxyUrl
+        ? 'w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0'
+        : 'w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0';
+    }
+
+    /** Adds a single line number directly from a Favorite Stop card's inline form */
+    function quickAddLineToStop(event, stopId) {
+      event.preventDefault();
+      const input = document.getElementById(`quickLineInput-${stopId}`);
+      const val = (input?.value || '').trim().toUpperCase();
+      if (!val) return;
+
+      const stop = favoriteStops.find((s) => s.id === stopId);
+      if (!stop) return;
+
+      const exists = (stop.lines || []).some((l) => l.trim().toUpperCase() === val);
+      if (exists) {
+        showToast(`Line ${val} is already tracked at this stop.`, 'info');
+        input.value = '';
+        return;
+      }
+
+      stop.lines = [...(stop.lines || []), val];
+      saveStopsState();
+      input.value = '';
+      renderBoard();
+      showToast(`Added line ${val} to "${stop.nickname || stop.name}".`, 'success');
+    }
+
+    /** Removes a single tracked line number from a Favorite Stop card */
+    function removeLineFromStop(stopId, lineToRemove) {
+      const stop = favoriteStops.find((s) => s.id === stopId);
+      if (!stop) return;
+      stop.lines = (stop.lines || []).filter(
+        (l) => l.trim().toUpperCase() !== String(lineToRemove).trim().toUpperCase()
+      );
+      saveStopsState();
+      renderBoard();
+      showToast(`Removed line ${lineToRemove} from "${stop.nickname || stop.name}".`, 'info');
+    }
+
+    /** Promotes a single Nearby line into Favorite Stops (merges if stop exists) */
+    function promoteNearbyLineToFavorite(stopIdx, lineCode) {
+      const nearby = nearbyStops[stopIdx];
+      if (!nearby) return;
+
+      const cleanLine = String(lineCode).trim().toUpperCase();
+      const existing = favoriteStops.find(
+        (s) =>
+          (nearby.code && s.code === nearby.code) ||
+          s.name.toLowerCase() === nearby.name.toLowerCase()
+      );
+
+      if (existing) {
+        if (!existing.lines.some((l) => l.toUpperCase() === cleanLine)) {
+          existing.lines.push(cleanLine);
+          saveStopsState();
+          refreshAllTelemetry();
+          showToast(`Added line ${cleanLine} to existing favorite "${existing.nickname || existing.name}".`, 'success');
+        } else {
+          showToast(`Line ${cleanLine} at "${existing.name}" is already in Favorites.`, 'info');
+        }
+        return;
+      }
+
+      favoriteStops.unshift({
+        id: `stop-${Date.now()}`,
+        nickname: '',
+        name: nearby.name,
+        code: nearby.code || '',
+        mode: inferLineMode(cleanLine, nearby.mode),
+        lines: [cleanLine]
+      });
+      saveStopsState();
+      refreshAllTelemetry();
+      showToast(`Added "${nearby.name}" (Line ${cleanLine}) to Favorites.`, 'success');
+    }
+
+    /** Opens Modal 3 to add a Nearby line into an existing or brand-new Route Group */
+    function openPromoteGroupModal(stopIdx, lineCode) {
+      const nearby = nearbyStops[stopIdx];
+      if (!nearby) return;
+
+      const mode = inferLineMode(lineCode, nearby.mode);
+      pendingPromotePayload = {
+        stopName: nearby.name,
+        stopCode: nearby.code || '',
+        mode,
+        line: String(lineCode).trim().toUpperCase(),
+        destination: nearby.destination || `Inbound • ${nearby.name}`
+      };
+
+      document.getElementById('promoteSummary').innerHTML = `
+        Add <strong>Line ${escapeHtml(pendingPromotePayload.line)}</strong> from <strong>${escapeHtml(pendingPromotePayload.stopName)}</strong> ${pendingPromotePayload.stopCode ? `(#${escapeHtml(pendingPromotePayload.stopCode)})` : ''}
+      `;
+
+      const select = document.getElementById('promoteGroupSelect');
+      select.innerHTML =
+        routeGroups
+          .map((g) => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.name)}</option>`)
+          .join('') + `<option value="__NEW__">+ Create New Group...</option>`;
+
+      const newWrap = document.getElementById('promoteNewGroupWrap');
+      if (routeGroups.length === 0) {
+        select.value = '__NEW__';
+        newWrap.classList.remove('hidden');
+      } else {
+        newWrap.classList.add('hidden');
+      }
+
+      select.onchange = () => {
+        newWrap.classList.toggle('hidden', select.value !== '__NEW__');
+      };
+
+      const modal = document.getElementById('promoteGroupModal');
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function closePromoteGroupModal() {
+      const modal = document.getElementById('promoteGroupModal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      pendingPromotePayload = null;
+    }
+
+    function confirmPromoteToGroup() {
+      if (!pendingPromotePayload) return;
+      const select = document.getElementById('promoteGroupSelect');
+      const targetId = select.value;
+
+      const newLeg = {
+        id: `leg-${Date.now()}`,
+        ...pendingPromotePayload
+      };
+
+      if (targetId === '__NEW__') {
+        const newName = document.getElementById('promoteNewGroupName').value.trim();
+        if (!newName) {
+          showToast('Please enter a name for the new group.', 'error');
+          return;
+        }
+        routeGroups.unshift({
+          id: `group-${Date.now()}`,
+          name: newName,
+          legs: [newLeg]
+        });
+        showToast(`Created group "${newName}" with Line ${newLeg.line}.`, 'success');
+      } else {
+        const group = routeGroups.find((g) => g.id === targetId);
+        if (!group) return;
+        group.legs = [...(group.legs || []), newLeg];
+        showToast(`Added Line ${newLeg.line} (${newLeg.stopName}) to "${group.name}".`, 'success');
+      }
+
+      saveGroupsState();
+      closePromoteGroupModal();
+      refreshAllTelemetry();
+    }
+
+    // --- Route Group Modal Controllers ---
+
+    function openGroupModal(groupId = null) {
+      const modal = document.getElementById('groupModal');
+      const title = document.getElementById('groupModalTitle');
+      const idInput = document.getElementById('editGroupId');
+      const nameInput = document.getElementById('groupNameInput');
+      const container = document.getElementById('groupLegsContainer');
+
+      container.innerHTML = '';
+
+      if (groupId) {
+        const existing = routeGroups.find((g) => g.id === groupId);
+        if (!existing) return;
+        title.textContent = 'Edit Route Group';
+        idInput.value = existing.id;
+        nameInput.value = existing.name;
+        (existing.legs || []).forEach((leg) => addGroupLegRow(leg));
+      } else {
+        title.textContent = 'Create Route Group';
+        idInput.value = '';
+        nameInput.value = '';
+        addGroupLegRow();
+        addGroupLegRow();
+      }
+
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function closeGroupModal() {
+      const modal = document.getElementById('groupModal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+    }
+
+    function addGroupLegRow(legData = null) {
+      const container = document.getElementById('groupLegsContainer');
+      const rowId = `leg-editor-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+
+      const favOptionsHtml = favoriteStops
+        .map(
+          (s, idx) =>
+            `<option value="${idx}">${escapeHtml(s.nickname ? `${s.nickname} (${s.name})` : s.name)}</option>`
+        )
+        .join('');
+
+      const row = document.createElement('div');
+      row.id = rowId;
+      row.className = 'leg-editor-row rounded-lg bg-[#0b0f17] border border-[#243044] p-3 space-y-2.5';
+      row.innerHTML = `
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-400">Stop + Line Option</span>
+          <div class="flex items-center gap-2">
+            ${
+              favoriteStops.length > 0
+                ? `<select onchange="fillLegFromFavorite('${rowId}', this.value)" class="px-2 py-0.5 rounded bg-[#131a26] border border-[#243044] text-[11px] text-slate-300 focus:outline-none">
+                    <option value="">Copy from Favorite...</option>
+                    ${favOptionsHtml}
+                  </select>`
+                : ''
+            }
+            <button type="button" onclick="document.getElementById('${rowId}').remove()" class="text-xs text-slate-400 hover:text-rose-400 px-1 cursor-pointer" title="Remove leg">
+              ✕
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+          <div class="sm:col-span-7">
+            <div class="flex items-center justify-between mb-0.5">
+              <label class="text-[10px] font-bold uppercase text-slate-400">Stop Name *</label>
+              <button type="button" onclick="lookupLegStopCode('${rowId}')" class="text-[10px] font-semibold text-amber-300 hover:underline cursor-pointer">
+                🔍 Find Code
+              </button>
+            </div>
+            <input type="text" data-field="stopName" required value="${escapeHtml(legData?.stopName || '')}" placeholder="e.g., V.le Monte Nero / Via Spartaco" class="w-full px-2.5 py-1.5 rounded bg-[#131a26] border border-[#243044] text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400" />
+          </div>
+
+          <div class="sm:col-span-5">
+            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">ATM Code (opt)</label>
+            <input type="text" data-field="stopCode" maxlength="6" value="${escapeHtml(legData?.stopCode || '')}" placeholder="5-digit code" class="w-full px-2.5 py-1.5 rounded bg-[#131a26] border border-[#243044] font-mono text-xs text-amber-300 placeholder-slate-500 focus:outline-none focus:border-emerald-400" />
+          </div>
+        </div>
+
+        <div data-field="picker" class="hidden rounded-lg bg-[#131a26]/60 border border-[#243044] p-2 space-y-1 max-h-72 overflow-y-auto"></div>
+
+        <div class="grid grid-cols-12 gap-2">
+          <div class="col-span-4 sm:col-span-3">
+            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">Mode</label>
+            <select data-field="mode" class="w-full px-2 py-1.5 rounded bg-[#131a26] border border-[#243044] text-xs text-white focus:outline-none focus:border-emerald-400">
+              <option value="tram" ${legData?.mode === 'tram' ? 'selected' : ''}>🚊 Tram</option>
+              <option value="bus" ${legData?.mode === 'bus' ? 'selected' : ''}>🚌 Bus</option>
+              <option value="metro" ${legData?.mode === 'metro' ? 'selected' : ''}>Ⓜ️ Metro</option>
+              <option value="train" ${legData?.mode === 'train' ? 'selected' : ''}>🚆 Train</option>
+            </select>
+          </div>
+
+          <div class="col-span-3 sm:col-span-3">
+            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">Line *</label>
+            <input type="text" data-field="line" required maxlength="8" value="${escapeHtml(legData?.line || '')}" placeholder="9" class="w-full px-2.5 py-1.5 rounded bg-[#131a26] border border-[#243044] font-mono text-xs font-bold text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400" />
+          </div>
+
+          <div class="col-span-5 sm:col-span-6">
+            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">Direction / Dest</label>
+            <input type="text" data-field="destination" value="${escapeHtml(legData?.destination || '')}" placeholder="Filled in when you pick a direction" class="w-full px-2.5 py-1.5 rounded bg-[#131a26] border border-[#243044] text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400" />
+          </div>
+        </div>
+      `;
+      container.appendChild(row);
+    }
+
+    function fillLegFromFavorite(rowId, favIndexStr) {
+      if (favIndexStr === '') return;
+      const fav = favoriteStops[parseInt(favIndexStr, 10)];
+      const row = document.getElementById(rowId);
+      if (!fav || !row) return;
+
+      row.querySelector('[data-field="stopName"]').value = fav.name;
+      row.querySelector('[data-field="stopCode"]').value = fav.code || '';
+      row.querySelector('[data-field="mode"]').value = fav.mode || 'tram';
+      if (fav.lines && fav.lines.length > 0) {
+        row.querySelector('[data-field="line"]').value = fav.lines[0];
+      }
+    }
+
+    async function lookupLegStopCode(rowId) {
+      const row = document.getElementById(rowId);
+      if (!row) return;
+      const stopName = row.querySelector('[data-field="stopName"]').value.trim();
+      if (!stopName) {
+        showToast('Enter a stop name first to find its ATM code.', 'info');
+        return;
+      }
+      const matches = await queryStopCodeByName(stopName);
+      const picker = row.querySelector('[data-field="picker"]');
+      picker.classList.remove('hidden');
+      renderPlacePicker(picker, matches, (o) => {
+        row.querySelector('[data-field="stopName"]').value = o.poleName;
+        row.querySelector('[data-field="stopCode"]').value = o.code;
+        row.querySelector('[data-field="line"]').value = o.line;
+        if (o.mode) row.querySelector('[data-field="mode"]').value = o.mode;
+        row.querySelector('[data-field="destination"]').value = o.dest || '';
+      });
+    }
+
+    async function saveGroupForm(event) {
+      event.preventDefault();
+      const id = document.getElementById('editGroupId').value.trim();
+      const name = document.getElementById('groupNameInput').value.trim();
+      const legRows = Array.from(document.querySelectorAll('.leg-editor-row'));
+
+      if (!name) {
+        showToast('Please enter a Group Name.', 'error');
+        return;
+      }
+
+      if (legRows.length === 0) {
+        showToast('Add at least one Stop + Line option to the group.', 'error');
+        return;
+      }
+
+      const saveBtn = document.getElementById('saveGroupBtn');
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving...';
+
+      const legs = [];
+      for (let i = 0; i < legRows.length; i += 1) {
+        const r = legRows[i];
+        const stopName = r.querySelector('[data-field="stopName"]').value.trim();
+        let stopCode = r.querySelector('[data-field="stopCode"]').value.trim();
+        const mode = r.querySelector('[data-field="mode"]').value;
+        const line = r.querySelector('[data-field="line"]').value.trim().toUpperCase();
+        const destination = r.querySelector('[data-field="destination"]').value.trim();
+
+        if (!stopName || !line) continue;
+
+        if (!stopCode) {
+          const matches = await queryStopCodeByName(stopName);
+          if (matches.length === 1) {
+            stopCode = matches[0].code;
+          }
+        }
+
+        legs.push({
+          id: `leg-${Date.now()}-${i}`,
+          stopName,
+          stopCode,
+          mode,
+          line,
+          destination
+        });
+      }
+
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'Save Group';
+
+      if (legs.length === 0) {
+        showToast('Each option requires a Stop Name and Line number.', 'error');
+        return;
+      }
+
+      if (id) {
+        const idx = routeGroups.findIndex((g) => g.id === id);
+        if (idx !== -1) {
+          routeGroups[idx] = { ...routeGroups[idx], name, legs };
+        }
+        showToast(`Updated group "${name}".`, 'success');
+      } else {
+        routeGroups.unshift({
+          id: `group-${Date.now()}`,
+          name,
+          legs
+        });
+        showToast(`Created route group "${name}".`, 'success');
+      }
+
+      saveGroupsState();
+      closeGroupModal();
+      refreshAllTelemetry();
+    }
+
+    function deleteGroup(groupId) {
+      const target = routeGroups.find((g) => g.id === groupId);
+      routeGroups = routeGroups.filter((g) => g.id !== groupId);
+      saveGroupsState();
+      renderBoard();
+      if (target) showToast(`Deleted group "${target.name}".`, 'info');
+    }
+
+    // --- Favorite Stop Modal Controllers ---
+
+    function openStopModal(stopId = null) {
+      const modal = document.getElementById('stopModal');
+      const title = document.getElementById('stopModalTitle');
+      const idInput = document.getElementById('editStopId');
+      const nickInput = document.getElementById('stopNicknameInput');
+      const nameInput = document.getElementById('stopNameInput');
+      const modeInput = document.getElementById('stopModeInput');
+      const codeInput = document.getElementById('stopCodeInput');
+      const linesInput = document.getElementById('stopLinesInput');
+
+      document.getElementById('stopLookupBox').classList.add('hidden');
+
+      if (stopId) {
+        const existing = favoriteStops.find((s) => s.id === stopId);
+        if (!existing) return;
+        title.textContent = 'Edit Favorite Stop';
+        idInput.value = existing.id;
+        nickInput.value = existing.nickname || '';
+        nameInput.value = existing.name || '';
+        modeInput.value = existing.mode || 'tram';
+        codeInput.value = existing.code || '';
+        linesInput.value = (existing.lines || []).join(', ');
+        pendingStopDestinations = { ...(existing.destinations || {}) };
+      } else {
+        pendingStopDestinations = {};
+        title.textContent = 'Add Favorite Stop';
+        idInput.value = '';
+        nickInput.value = '';
+        nameInput.value = '';
+        modeInput.value = 'tram';
+        codeInput.value = '';
+        linesInput.value = '';
+      }
+
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function closeStopModal() {
+      const modal = document.getElementById('stopModal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+    }
+
+    async function lookupStopModalCode() {
+      const query = document.getElementById('stopNameInput').value.trim();
+      if (!query) {
+        showToast('Enter a stop name first.', 'info');
+        return;
+      }
+      const btn = document.getElementById('findStopCodeBtn');
+      const prev = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = '<span>⏳ Searching...</span>';
+
+      try {
+        const matches = await queryStopCodeByName(query);
+        const box = document.getElementById('stopLookupBox');
+        const list = document.getElementById('stopLookupList');
+        renderPlacePicker(list, matches, (o) => {
+          const codeInput = document.getElementById('stopCodeInput');
+          const linesInput = document.getElementById('stopLinesInput');
+          const samePole = codeInput.value.trim() === o.code;
+          document.getElementById('stopNameInput').value = o.poleName;
+          codeInput.value = o.code;
+          if (o.mode) document.getElementById('stopModeInput').value = o.mode;
+          const current = samePole
+            ? linesInput.value.split(',').map((x) => x.trim().toUpperCase()).filter(Boolean)
+            : [];
+          if (!samePole) pendingStopDestinations = {};
+          if (!current.includes(o.line.toUpperCase())) current.push(o.line.toUpperCase());
+          linesInput.value = current.join(', ');
+          if (o.dest) pendingStopDestinations[o.line.toUpperCase()] = o.dest;
+        });
+        box.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = prev;
+      }
+    }
+
+    function applyStopLookupMatch(idx) {
+      const m = (window.__stopLookupMatches || [])[idx];
+      if (!m) return;
+      document.getElementById('stopNameInput').value = m.name;
+      if (m.code) document.getElementById('stopCodeInput').value = m.code;
+      const linesInput = document.getElementById('stopLinesInput');
+      if (!linesInput.value.trim() && m.lines?.length) linesInput.value = m.lines.join(', ');
+      document.getElementById('stopLookupBox').classList.add('hidden');
+    }
+
+    async function saveStopForm(event) {
+      event.preventDefault();
+      const id = document.getElementById('editStopId').value.trim();
+      const nickname = document.getElementById('stopNicknameInput').value.trim();
+      const name = document.getElementById('stopNameInput').value.trim();
+      const mode = document.getElementById('stopModeInput').value;
+      let code = document.getElementById('stopCodeInput').value.trim();
+      const linesRaw = document.getElementById('stopLinesInput').value;
+
+      const lines = linesRaw
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+
+      if (!name || lines.length === 0) {
+        showToast('Please enter a stop name and at least one line number.', 'error');
+        return;
+      }
+
+      const destinations = {};
+      lines.forEach((l) => {
+        if (pendingStopDestinations[l]) destinations[l] = pendingStopDestinations[l];
+      });
+
+      const saveBtn = document.getElementById('saveStopBtn');
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving...';
+
+      // Fill a blank stop code only when the name matches exactly one stop
+      if (!code) {
+        const matches = await queryStopCodeByName(name);
+        if (matches.length === 1) {
+          code = matches[0].code;
+          showToast(`Stop code #${code} found`, 'success');
+        }
+      }
+
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'Save Stop';
+
+      if (id) {
+        const idx = favoriteStops.findIndex((s) => s.id === id);
+        if (idx !== -1) {
+          favoriteStops[idx] = { ...favoriteStops[idx], nickname, name, mode, code, lines, destinations };
+        }
+        showToast(`Updated "${nickname || name}".`, 'success');
+      } else {
+        favoriteStops.unshift({
+          id: `stop-${Date.now()}`,
+          nickname,
+          name,
+          mode,
+          code,
+          lines,
+          destinations
+        });
+        showToast(`Added "${nickname || name}".`, 'success');
+      }
+
+      saveStopsState();
+      closeStopModal();
+      refreshAllTelemetry();
+    }
+
+    function deleteStop(stopId) {
+      const target = favoriteStops.find((s) => s.id === stopId);
+      favoriteStops = favoriteStops.filter((s) => s.id !== stopId);
+      saveStopsState();
+      renderBoard();
+      if (target) showToast(`Removed "${target.nickname || target.name}".`, 'info');
+    }
+
+    // --- Shared Helpers (Mode Inference, Milan Line Colors, Toasts & XSS Escaping) ---
+
+    /** Infers transit mode (`metro`, `train`, `tram`, `bus`) from a line badge */
+    function inferLineMode(lineCode, fallbackMode) {
+      const upper = String(lineCode || '').trim().toUpperCase();
+      if (/^M[1-5]$/.test(upper)) return 'metro';
+      if (/^S\d+$/.test(upper) || upper === 'MXP' || /^R\d+/.test(upper)) return 'train';
+      return fallbackMode || 'tram';
+    }
+
+    /** Returns official Milan color classes for Metro (M1–M5), Passante, Tram & Bus */
+    function getLineBadgeClasses(lineCode, mode) {
+      const upper = String(lineCode || '').trim().toUpperCase();
+      if (upper === 'M1') return 'bg-[#e11d48] text-white';       // M1 Red
+      if (upper === 'M2') return 'bg-[#16a34a] text-white';       // M2 Green
+      if (upper === 'M3') return 'bg-[#eab308] text-slate-950';   // M3 Yellow
+      if (upper === 'M4') return 'bg-[#2563eb] text-white';       // M4 Blue
+      if (upper === 'M5') return 'bg-[#9333ea] text-white';       // M5 Lilac
+
+      const effective = inferLineMode(upper, mode);
+      if (effective === 'train') return 'bg-[#22c55e] text-slate-950'; // Passante / Trenord
+      if (effective === 'bus') return 'bg-sky-500 text-slate-950';     // ATM Bus / Filobus
+      return 'bg-[#f97316] text-slate-950';                            // ATM Tram Orange
+    }
+
+    function getModeIcon(mode) {
+      return (MODE_META[mode] || MODE_META.tram).icon;
+    }
+
+    /** Displays a non-blocking toast notification in the bottom-right corner */
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toastContainer');
+      if (!container) return;
+
+      const borderClass =
+        type === 'success'
+          ? 'border-emerald-500/40 text-emerald-200'
+          : type === 'error'
+          ? 'border-rose-500/40 text-rose-200'
+          : 'border-amber-500/40 text-slate-100';
+
+      const toast = document.createElement('div');
+      toast.className = `pointer-events-auto px-3.5 py-2.5 rounded-lg bg-[#131a26] border ${borderClass} shadow-xl text-xs font-medium transition-opacity duration-300`;
+      toast.textContent = message;
+      container.appendChild(toast);
+
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        setTimeout(() => toast.remove(), 300);
+      }, 3200);
+    }
+
+    // --- Place → line & direction picker -------------------------------------
+
+    /** "V.le M.te Nero, 22 prima di Via Pier Lombardo" -> "V.le M.te Nero at Via Pier Lombardo" */
+    function placeLabelFromPole(name) {
+      const m = String(name).match(/^(.*?)(?:,?\s+\d+[\w\/]*)?\s+(?:prima di|prima|dopo|dop|fronte|angolo)\s+(.*)$/i);
+      return m ? `${m[1].replace(/,\s*$/, '')} at ${m[2]}` : String(name);
+    }
+
+    /** Groups matching stop poles that are within ~150 m into one "place" */
+    function groupPolesIntoPlaces(matches) {
+      const places = [];
+      matches.forEach((m) => {
+        const near = places.find(
+          (p) => Number.isFinite(m.lat) && haversineMeters(p.lat, p.lon, m.lat, m.lon) <= 150
+        );
+        if (near) near.poles.push(m);
+        else places.push({ lat: m.lat, lon: m.lon, label: placeLabelFromPole(m.name), poles: [m] });
+      });
+      places.forEach((p) => {
+        p.lines = [...new Set(p.poles.flatMap((x) => x.lines))].sort(
+          (a, b) => (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0)
+        );
+      });
+      return places.slice(0, 15);
+    }
+
+    function modeWord(mode) {
+      return mode === 'tram' ? 'Tram' : mode === 'bus' ? 'Bus' : 'Line';
+    }
+
+    /** All line+direction choices at a place, one per pole and line */
+    function placeOptions(place) {
+      const opts = [];
+      place.poles.forEach((pole) => {
+        (POLE_OPTIONS[pole.code] || pole.lines.map((line) => ({ line, mode: null, dest: null, both: false }))).forEach((o) => {
+          let label = `${modeWord(o.mode)} ${o.line}`;
+          label += o.dest ? ` → ${o.dest}` : o.both ? ' (end of line, both directions)' : ' (direction not listed)';
+          opts.push({ ...o, code: pole.code, poleName: pole.name, label });
+        });
+      });
+      const counts = {};
+      opts.forEach((o) => (counts[o.label] = (counts[o.label] || 0) + 1));
+      opts.forEach((o) => {
+        if (counts[o.label] > 1) o.label += ` · ${o.poleName}`;
+      });
+      return opts.sort(
+        (a, b) => (parseInt(a.line, 10) || 9999) - (parseInt(b.line, 10) || 9999) || a.label.localeCompare(b.label)
+      );
+    }
+
+    /** Renders step 1 (places) into `container`; choosing an option calls onChoose(option) */
+    function renderPlacePicker(container, matches, onChoose) {
+      const places = groupPolesIntoPlaces(matches);
+      if (places.length === 0) {
+        container.innerHTML = `<p class="text-xs text-slate-400 py-1">${
+          stopIndexStatus === 'error' ? 'Stop list failed to load.' : 'No matching stops. Try a street name or line number.'
+        }</p>`;
+        return;
+      }
+      container.innerHTML = places
+        .map(
+          (p, i) => `
+          <button type="button" data-place="${i}" class="w-full text-left p-2 rounded bg-[#131a26] hover:bg-slate-800 border border-[#243044] cursor-pointer">
+            <div class="truncate text-xs font-bold text-white">${escapeHtml(p.label)}</div>
+            <div class="flex flex-wrap items-center gap-1 mt-1">
+              ${p.lines
+                .map((l) => {
+                  const mode = DIRECTIONS[l]?.mode === 1 ? 'tram' : DIRECTIONS[l]?.mode === 3 ? 'bus' : 'tram';
+                  return `<span class="px-1.5 rounded font-mono text-[10px] font-extrabold ${getLineBadgeClasses(l, mode)}">${escapeHtml(l)}</span>`;
+                })
+                .join('')}
+              <span class="text-[10px] text-slate-400">${p.poles.length} stop${p.poles.length === 1 ? '' : 's'}</span>
+            </div>
+          </button>`
+        )
+        .join('');
+      container.querySelectorAll('[data-place]').forEach((btn) => {
+        btn.addEventListener('click', () => renderDirectionStep(container, places[+btn.dataset.place], matches, onChoose));
+      });
+    }
+
+    /** Step 2: one dropdown of line + direction for the chosen place */
+    function renderDirectionStep(container, place, matches, onChoose) {
+      const opts = placeOptions(place);
+      container.innerHTML = `
+        <div class="space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <div class="truncate text-xs font-bold text-white">${escapeHtml(place.label)}</div>
+            <button type="button" data-back class="shrink-0 text-[11px] text-slate-400 hover:text-white cursor-pointer">← Places</button>
+          </div>
+          <label class="block text-[10px] font-bold uppercase text-slate-400">Line and direction</label>
+          <select data-dir class="w-full px-2.5 py-2 rounded bg-[#131a26] border border-[#f97316] text-sm text-white focus:outline-none">
+            <option value="">Choose line and direction…</option>
+            ${opts.map((o, i) => `<option value="${i}">${escapeHtml(o.label)}</option>`).join('')}
+          </select>
+          <div data-summary class="hidden rounded bg-[#131a26] border border-[#243044] p-2 text-[11px] text-slate-400 leading-relaxed"></div>
+        </div>`;
+      container.querySelector('[data-back]').addEventListener('click', () => renderPlacePicker(container, matches, onChoose));
+      container.querySelector('[data-dir]').addEventListener('change', (e) => {
+        const o = opts[+e.target.value];
+        if (!o) return;
+        const summary = container.querySelector('[data-summary]');
+        summary.innerHTML = `Stop: <span class="text-slate-200">${escapeHtml(o.poleName)}</span><br>Code: <span class="font-mono text-amber-300">#${escapeHtml(o.code)}</span>${
+          o.mode ? ` · Mode: <span class="text-slate-200">${modeWord(o.mode)}</span>` : ''
+        } (filled in for you)`;
+        summary.classList.remove('hidden');
+        onChoose(o);
+      });
+    }
+
+    /** Formats a wait time; null means no data and shows "—" */
+    function formatWait(m) {
+      if (m == null) return '—';
+      return m === 0 ? 'In arrivo' : `${m} min`;
+    }
+
+    /** Sort key that puts rows with no data last */
+    function waitSortKey(m) {
+      return m == null ? Number.POSITIVE_INFINITY : m;
+    }
+
+    /** Escapes dynamic strings before interpolating into innerHTML templates */
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+  </script>
+</body>
+</html>
